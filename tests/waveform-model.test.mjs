@@ -1,0 +1,15 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {viewport,zoomView,timeAt,editRange,newRange,historyStep,peakAt} from '../src/waveform-model.mjs';
+test("viewport clamps at right edge",()=>assert.ok((()=>viewport(100,99,20).start===80)()));
+test("zoom preserves midpoint",()=>assert.ok((()=>{const v=zoomView({start:20,span:40},100,.5);return v.start===30&&v.span===20})()));
+test("zoom stays within short media",()=>assert.ok((()=>zoomView({start:0,span:.1},.1,.5).span===.1)()));
+test("pointer maps to visible interval",()=>assert.ok((()=>timeAt({start:30,span:10},.25)===32.5)()));
+test("left boundary cannot cross right",()=>assert.ok((()=>Math.abs(editRange({id:1,a:1,b:4},"a",9,10).a-3.95)<1e-9)()));
+test("right boundary stays within duration",()=>assert.ok((()=>editRange({id:1,a:1,b:4},"b",99,10).b===10)()));
+test("reverse drag creates ordered region",()=>assert.ok((()=>{const r=newRange(1,7,3,10);return r.a===3&&r.b===7})()));
+test("tiny region is rejected",()=>assert.ok((()=>newRange(1,3,3.01,10)===null)()));
+test("undo then redo restores snapshot",()=>assert.ok((()=>{let h=historyStep(null,{type:"reset",snapshot:{regions:[],activeId:null}});h=historyStep(h,{type:"commit",snapshot:{regions:[{id:1,a:0,b:2}],activeId:1}});h=historyStep(h,{type:"undo"});if(h.present.regions.length!==0)return false;return historyStep(h,{type:"redo"}).present.activeId===1})()));
+test("new edit invalidates redo",()=>assert.ok((()=>{let h=historyStep(null,{type:"reset",snapshot:{regions:[],activeId:null}});h=historyStep(h,{type:"commit",snapshot:{regions:[{id:1,a:0,b:2}],activeId:1}});h=historyStep(h,{type:"undo"});h=historyStep(h,{type:"commit",snapshot:{regions:[{id:2,a:2,b:4}],activeId:2}});return h.future.length===0&&h.present.activeId===2})()));
+test("peak aggregation preserves transient",()=>assert.ok((()=>Math.abs(peakAt(new Float32Array([.1,.9,.2,.3]),4,0,2)-.9)<1e-6)()));
+test("identical edit does not add history",()=>assert.ok((()=>{const snapshot={regions:[],activeId:null};const h=historyStep(null,{type:"reset",snapshot});return historyStep(h,{type:"commit",snapshot})===h})()));
