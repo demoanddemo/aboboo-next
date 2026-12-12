@@ -8,8 +8,9 @@ permissions:
 jobs:
   verify:
     strategy:
+      fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: [ubuntu-24.04, windows-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
@@ -17,15 +18,9 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - run: npm install --no-audit --no-fund
+      - run: npm ci --no-audit --no-fund
       - run: npm test
       - run: npm run build
-      - name: Export generated lockfile for review
-        if: runner.os == 'Linux'
-        run: |
-          echo LOCKFILE_BEGIN
-          node -e "console.log(require('fs').readFileSync('package-lock.json','utf8'))"
-          echo LOCKFILE_END
       - name: Install Chromium
         if: runner.os == 'Linux'
         run: npx playwright install --with-deps chromium

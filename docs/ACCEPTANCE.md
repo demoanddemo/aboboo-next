@@ -18,3 +18,5 @@ No release/closure until evidence exists for all P0 items. Draft PRs are not com
 Keep evidence in PRs and this checklist; never infer tests passed from code presence. Scope: independent implementation, no proprietary resource copying. The initial browser prototype is not a Windows release.
 
 Browser integration tests added for generated PCM WAV, playback rate, finite repeat, SRT import and dictation. Results pending; no MP3/MP4 or precise loop error evidence yet.
+
+2026-12-12: [run 49019298349](https://github.com/demoanddemo/aboboo-next/actions/runs/49019298349), commit 9d7b2e9: Linux unit tests and build passed; Chromium installation failed because Playwright 1.51.1 does not support Ubuntu 26.04; Windows cancelled by matrix fail-fast. Browser tests did not run. Recovered the generated lockfile verbatim from CI logs (validated JSON, direct dependency specs and registry integrity fields); pinned Ubuntu 24.04, disabled matrix fail-fast and switched to npm ci. New run required to validate lockfile and browser installation. License metadata inventory is preliminary, not a full license/security audit.
