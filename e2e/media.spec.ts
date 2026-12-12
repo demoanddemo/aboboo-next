@@ -33,3 +33,30 @@ test('subtitle import, wave selection and hidden dictation',async({page})=>{
  await page.getByRole('button',{name:'查看本地练习记录（1）'}).click();
  await expect(page.getByText(/50% · Hello world/)).toBeVisible();
 });
+
+test('waveform zoom, region drag, undo and redo',async({page})=>{
+ await load(page);
+ const canvas=page.locator('.wave-surface canvas');
+ await page.getByRole('button',{name:'放大 ＋'}).click();
+ await page.getByRole('button',{name:'全览'}).click();
+ const box=await canvas.boundingBox();if(!box)throw Error('missing canvas');
+ await page.mouse.move(box.x+box.width*.25,box.y+30);
+ await page.mouse.down();await page.mouse.move(box.x+box.width*.75,box.y+30,{steps:12});await page.mouse.up();
+ await expect(page.getByText(/A 1\.00 · B 3\.00/)).toBeVisible();
+ await page.getByRole('button',{name:'撤销',exact:true}).click();
+ await expect(page.getByText(/A 0\.00 · B 4\.00/)).toBeVisible();
+ await page.getByRole('button',{name:'重做',exact:true}).click();
+ await expect(page.getByText(/A 1\.00 · B 3\.00/)).toBeVisible();
+});
+test('repeat gap cancellation does not restart playback',async({page})=>{
+ await load(page);
+ await page.locator('select').first().selectOption('2');
+ await page.locator('select').nth(1).selectOption('2');
+ await page.locator('select').nth(2).selectOption('1000');
+ await page.getByRole('button',{name:'播放 / 暂停',exact:true}).click();
+ await expect(page.getByText('已完成 1 次 · 间隔等待')).toBeVisible({timeout:8000});
+ await page.getByRole('button',{name:'播放 / 暂停',exact:true}).click();
+ await expect(page.getByText('已完成 0 次 · 就绪')).toBeVisible();
+ await page.waitForTimeout(1300);
+ await expect.poll(()=>page.locator('video').evaluate(v=>v.paused)).toBe(true);
+});

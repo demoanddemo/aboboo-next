@@ -4,7 +4,7 @@ No release/closure until evidence exists for all P0 items. Draft PRs are not com
 
 | Gate | Evidence required | State |
 |---|---|---|
-| Full build | npm install with lockfile; npm test; npm run build on CI | Windows/Linux build and unit tests passed on 28369e5, [run 49013457480](https://github.com/demoanddemo/aboboo-next/actions/runs/49013457480); lockfile pending |
+| Full build | npm install with lockfile; npm test; npm run build on CI | Windows/Linux npm ci, 53 unit tests and build passed on 0ae967e, [run 49025313998](https://github.com/demoanddemo/aboboo-next/actions/runs/49025313998) |
 | Media | Real WAV/MP3/MP4 import, playback, rate, A-B timing and cancellation; record actual loop error | Pending |
 | Waveform | Zoom, pan, drag, undo/redo, large-file memory and performance | Pending |
 | Subtitle | SRT/VTT/LRC/JSON fixtures, timing, split/merge, sentence navigation | Pending |
@@ -17,6 +17,8 @@ No release/closure until evidence exists for all P0 items. Draft PRs are not com
 
 Keep evidence in PRs and this checklist; never infer tests passed from code presence. Scope: independent implementation, no proprietary resource copying. The initial browser prototype is not a Windows release.
 
-Browser integration tests added for generated PCM WAV, playback rate, finite repeat, SRT import and dictation. Results pending; no MP3/MP4 or precise loop error evidence yet.
+Browser integration tests added for generated PCM WAV, playback rate, finite repeat, SRT import and dictation. Both Chromium tests passed on 0ae967e (5.1s total); no MP3/MP4 or precise loop error evidence yet.
 
 2026-12-12: [run 49019298349](https://github.com/demoanddemo/aboboo-next/actions/runs/49019298349), commit 9d7b2e9: Linux unit tests and build passed; Chromium installation failed because Playwright 1.51.1 does not support Ubuntu 26.04; Windows cancelled by matrix fail-fast. Browser tests did not run. Recovered the generated lockfile verbatim from CI logs (validated JSON, direct dependency specs and registry integrity fields); pinned Ubuntu 24.04, disabled matrix fail-fast and switched to npm ci. New run required to validate lockfile and browser installation. License metadata inventory is preliminary, not a full license/security audit.
+
+2026-12-12: verified successful run 49025313998 on locked dependencies. Added browser regression cases for waveform drag/undo/redo and repeat-gap cancellation; new cases pending CI. Windows browser tests not yet run.
