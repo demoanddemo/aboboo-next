@@ -1,0 +1,13 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {repeatStep} from '../src/repeat-engine.mjs';
+test("invalid range",()=>assert.ok((()=>repeatStep(null,{type:"start",a:1,b:1,count:2,gapMs:0}).state.phase==="idle")()));
+test("start seeks A",()=>assert.ok((()=>repeatStep(null,{type:"start",a:2,b:4,count:2,gapMs:0}).actions[0].time===2)()));
+test("finite repetition stops exactly on second pass",()=>assert.ok((()=>{let s=repeatStep(null,{type:"start",a:2,b:4,count:2,gapMs:0}).state;let r=repeatStep(s,{type:"tick",now:10,position:4});if(r.state.completed!==1||r.actions[0].time!==2)return false;r=repeatStep(r.state,{type:"tick",now:20,position:4});return r.state.phase==="finished"&&r.state.completed===2&&r.actions[0].type==="pause"})()));
+test("infinite stays playing",()=>assert.ok((()=>{let s=repeatStep(null,{type:"start",a:2,b:4,count:Infinity,gapMs:0}).state;for(let i=0;i<20;i++)s=repeatStep(s,{type:"tick",now:i,position:4}).state;return s.completed===20&&s.phase==="playing"})()));
+test("gap waits and resumes once",()=>assert.ok((()=>{let s=repeatStep(null,{type:"start",a:2,b:4,count:3,gapMs:1000}).state;s=repeatStep(s,{type:"tick",now:100,position:4}).state;let r=repeatStep(s,{type:"tick",now:1099,position:4,paused:true});if(r.actions.length)return false;r=repeatStep(r.state,{type:"tick",now:1100,position:4,paused:true});return r.state.phase==="playing"&&r.actions[0].time===2&&r.state.completed===1})()));
+test("stop during gap cancels resume",()=>assert.ok((()=>{let s=repeatStep(null,{type:"start",a:2,b:4,count:3,gapMs:1000}).state;s=repeatStep(s,{type:"tick",now:100,position:4}).state;s=repeatStep(s,{type:"stop"}).state;return repeatStep(s,{type:"tick",now:2000,position:4}).actions.length===0})()));
+test("seek in progress ignores boundary",()=>assert.ok((()=>{const s=repeatStep(null,{type:"start",a:2,b:4,count:3,gapMs:0}).state;return repeatStep(s,{type:"tick",now:100,position:4,seeking:true}).actions.length===0})()));
+test("media ended counts last pass",()=>assert.ok((()=>{const s=repeatStep(null,{type:"start",a:2,b:4,count:1,gapMs:0}).state;return repeatStep(s,{type:"tick",now:100,position:4,paused:true,ended:true}).state.phase==="finished"})()));
+test("paused does not consume repetitions",()=>assert.ok((()=>{const s=repeatStep(null,{type:"start",a:2,b:4,count:1,gapMs:0}).state;return repeatStep(s,{type:"tick",now:100,position:4,paused:true}).state.completed===0})()));
+test("finished does not restart on repeated ended event",()=>assert.ok((()=>{let s=repeatStep(null,{type:"start",a:2,b:4,count:1,gapMs:0}).state;s=repeatStep(s,{type:"tick",now:100,position:4,ended:true}).state;return repeatStep(s,{type:"tick",now:101,position:4,ended:true}).actions.length===0})()));
