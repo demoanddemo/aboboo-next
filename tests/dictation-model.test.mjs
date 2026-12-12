@@ -1,0 +1,16 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {tokenize,compareDictation,cloze,recordAttempt} from '../src/dictation-model.mjs';
+test("case and punctuation ignored",()=>assert.ok((()=>compareDictation("Hello, WORLD!","hello world").accuracy===100)()));
+test("curly apostrophe normalized",()=>assert.ok((()=>compareDictation("Don’t stop.","don't stop").errors===0)()));
+test("missing word",()=>assert.ok((()=>compareDictation("one two three","one three").operations.some(x=>x.kind==="missing"&&x.expected==="two"))()));
+test("extra word",()=>assert.ok((()=>compareDictation("one two","one new two").operations.some(x=>x.kind==="extra"&&x.actual==="new"))()));
+test("replacement",()=>assert.ok((()=>compareDictation("the cat","the dog").operations[1].kind==="replace")()));
+test("empty answer",()=>assert.ok((()=>compareDictation("one two","").accuracy===0)()));
+test("empty reference unscored",()=>assert.ok((()=>compareDictation("","extra").accuracy===null)()));
+test("score never negative",()=>assert.ok((()=>compareDictation("a","x y z").accuracy===0)()));
+test("Chinese individual characters",()=>assert.ok((()=>tokenize("你好世界").length===4)()));
+test("cloze short sentence includes blank",()=>assert.ok((()=>cloze("hello","easy")[0].blank)()));
+test("hard cloze more blanks",()=>assert.ok((()=>cloze("one two three four five six seven eight","hard").filter(x=>x.blank).length===4)()));
+test("history bounded",()=>assert.ok((()=>recordAttempt(Array.from({length:200},(_,i)=>i),200).length===200)()));
+test("long input rejected",()=>assert.ok((()=>{try{compareDictation("a ".repeat(501),"a");return false}catch{return true}})()));
