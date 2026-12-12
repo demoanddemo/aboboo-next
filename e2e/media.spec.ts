@@ -67,6 +67,16 @@ test('A-B repeat stops at interior boundary with measured overshoot',async({page
  const box=await canvas.boundingBox();if(!box)throw Error('missing canvas');
  await page.mouse.move(box.x+box.width*.25,box.y+30);
  await page.mouse.down();await page.mouse.move(box.x+box.width*.5,box.y+30,{steps:10});await page.mouse.up();
+ // Pointer coordinates are quantized to CSS pixels; verify the drag within 20 ms,
+ // then use exact subtitle timestamps to isolate repeat-clock accuracy.
+ const region=page.locator('.region-list button[aria-pressed=true]');
+ await expect(region).toBeVisible();
+ const bounds=(await region.innerText()).match(/(\d+\.\d+)s\s*–\s*(\d+\.\d+)s/);
+ expect(bounds).not.toBeNull();
+ expect(Math.abs(Number(bounds![1])-1)).toBeLessThanOrEqual(.02);
+ expect(Math.abs(Number(bounds![2])-2)).toBeLessThanOrEqual(.02);
+ await page.locator('input[type=file]').nth(1).setInputFiles({name:'boundary.srt',mimeType:'text/plain',buffer:Buffer.from('1\n00:00:01,000 --> 00:00:02,000\nBoundary fixture\n')});
+ await page.getByRole('button',{name:/Boundary fixture/}).click();
  await expect(page.getByText(/A 1\.00 · B 2\.00/)).toBeVisible();
  await page.locator('select').nth(1).selectOption('1');
  await page.locator('video').evaluate(v=>{
