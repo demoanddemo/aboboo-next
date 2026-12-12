@@ -4,7 +4,7 @@ No release/closure until evidence exists for all P0 items. Draft PRs are not com
 
 | Gate | Evidence required | State |
 |---|---|---|
-| Full build | npm install with lockfile; npm test; npm run build on CI | Pending |
+| Full build | npm install with lockfile; npm test; npm run build on CI | Windows/Linux build and unit tests passed on 28369e5, [run 49013457480](https://github.com/demoanddemo/aboboo-next/actions/runs/49013457480); lockfile pending |
 | Media | Real WAV/MP3/MP4 import, playback, rate, A-B timing and cancellation; record actual loop error | Pending |
 | Waveform | Zoom, pan, drag, undo/redo, large-file memory and performance | Pending |
 | Subtitle | SRT/VTT/LRC/JSON fixtures, timing, split/merge, sentence navigation | Pending |
@@ -16,3 +16,5 @@ No release/closure until evidence exists for all P0 items. Draft PRs are not com
 | Feature parity | Test original program and reconcile differences, licenses and scope | Pending |
 
 Keep evidence in PRs and this checklist; never infer tests passed from code presence. Scope: independent implementation, no proprietary resource copying. The initial browser prototype is not a Windows release.
+
+Browser integration tests added for generated PCM WAV, playback rate, finite repeat, SRT import and dictation. Results pending; no MP3/MP4 or precise loop error evidence yet.

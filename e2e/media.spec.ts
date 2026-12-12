@@ -1,0 +1,35 @@
+import {test,expect} from '@playwright/test';
+function wav(seconds=4){
+ const rate=16000,n=rate*seconds,b=Buffer.alloc(44+n*2);
+ b.write('RIFF',0);b.writeUInt32LE(b.length-8,4);b.write('WAVEfmt ',8);b.writeUInt32LE(16,16);b.writeUInt16LE(1,20);b.writeUInt16LE(1,22);b.writeUInt32LE(rate,24);b.writeUInt32LE(rate*2,28);b.writeUInt16LE(2,32);b.writeUInt16LE(16,34);b.write('data',36);b.writeUInt32LE(n*2,40);
+ for(let i=0;i<n;i++)b.writeInt16LE(Math.round(5000*Math.sin(i*2*Math.PI*440/rate)),44+i*2);
+ return b;
+}
+async function load(page:import('@playwright/test').Page){
+ await page.goto('/');
+ await page.locator('input[type=file]').first().setInputFiles({name:'tone.wav',mimeType:'audio/wav',buffer:wav()});
+ await expect.poll(()=>page.locator('video').evaluate(v=>v.duration)).toBe(4);
+ await expect(page.getByText('拖动波形选择区间',{exact:false})).toBeVisible();
+}
+test('WAV playback, rate and finite repeat',async({page})=>{
+ await load(page);
+ await page.locator('select').first().selectOption('2');
+ await expect.poll(()=>page.locator('video').evaluate(v=>v.playbackRate)).toBe(2);
+ await page.locator('select').nth(1).selectOption('1');
+ await page.getByRole('button',{name:'播放 / 暂停',exact:true}).click();
+ await expect(page.getByText('已完成 1 次 · 已结束')).toBeVisible({timeout:10000});
+ await expect.poll(()=>page.locator('video').evaluate(v=>v.paused)).toBe(true);
+});
+test('subtitle import, wave selection and hidden dictation',async({page})=>{
+ await load(page);
+ await page.locator('input[type=file]').nth(1).setInputFiles({name:'sample.srt',mimeType:'text/plain',buffer:Buffer.from('1\n00:00:00,500 --> 00:00:02,000\nHello world\n\n2\n00:00:02,100 --> 00:00:03,500\nGood morning\n')});
+ await page.getByRole('button',{name:/Hello world/}).click();
+ await expect.poll(()=>page.locator('video').evaluate(v=>v.currentTime)).toBeCloseTo(.5,1);
+ await page.getByRole('button',{name:'进入精听训练（隐藏原文）'}).click();
+ await expect(page.getByRole('button',{name:/Hello world/})).toHaveCount(0);
+ await page.getByRole('textbox',{name:'整句听写'}).fill('Hello word');
+ await page.getByRole('button',{name:'检查答案'}).click();
+ await expect(page.getByText('正确率 50% · 1 处编辑差异')).toBeVisible();
+ await page.getByRole('button',{name:'查看本地练习记录（1）'}).click();
+ await expect(page.getByText(/50% · Hello world/)).toBeVisible();
+});
