@@ -21,9 +21,11 @@ jobs:
       - run: npm ci --no-audit --no-fund
       - run: npm test
       - run: npm run build
-      - name: Install Chromium
+      - name: Install Chromium (Linux)
         if: runner.os == 'Linux'
         run: npx playwright install --with-deps chromium
+      - name: Install Chromium (Windows)
+        if: runner.os == 'Windows'
+        run: npx playwright install chromium
       - name: Browser integration
-        if: runner.os == 'Linux'
         run: npm run test:e2e

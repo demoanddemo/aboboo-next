@@ -60,3 +60,27 @@ test('repeat gap cancellation does not restart playback',async({page})=>{
  await page.waitForTimeout(1300);
  await expect.poll(()=>page.locator('video').evaluate(v=>v.paused)).toBe(true);
 });
+
+test('A-B repeat stops at interior boundary with measured overshoot',async({page})=>{
+ await load(page);
+ const canvas=page.locator('.wave-surface canvas');
+ const box=await canvas.boundingBox();if(!box)throw Error('missing canvas');
+ await page.mouse.move(box.x+box.width*.25,box.y+30);
+ await page.mouse.down();await page.mouse.move(box.x+box.width*.5,box.y+30,{steps:10});await page.mouse.up();
+ await expect(page.getByText(/A 1\.00 · B 2\.00/)).toBeVisible();
+ await page.locator('select').nth(1).selectOption('1');
+ await page.locator('video').evaluate(v=>{
+   const samples:number[]=[];
+   const capture=()=>{if(!v.paused)samples.push(v.currentTime);requestAnimationFrame(capture)};
+   requestAnimationFrame(capture);
+   v.addEventListener('pause',()=>{samples.push(v.currentTime)},{once:true});
+   (v as HTMLVideoElement & {repeatSamples?:number[]}).repeatSamples=samples;
+ });
+ await page.getByRole('button',{name:'播放 / 暂停',exact:true}).click();
+ await expect(page.getByText('已完成 1 次 · 已结束')).toBeVisible({timeout:8000});
+ const measured=await page.locator('video').evaluate(v=>({end:v.currentTime,max:Math.max(...((v as HTMLVideoElement & {repeatSamples?:number[]}).repeatSamples||[]))}));
+ console.log('A-B sampled boundary evidence',JSON.stringify(measured));
+ expect(measured.end).toBeCloseTo(2,1);
+ expect(measured.max).toBeGreaterThanOrEqual(1.8);
+ expect(measured.max).toBeLessThanOrEqual(2.15);
+});
