@@ -632,7 +632,7 @@ export function App() {
               <button
                 type="button"
                 onClick={() => {
-                  void runRepeatAction("repeat.key1");
+                  void runRepeatAction("segment.prev");
                 }}
                 className="rounded-md border border-zinc-700 px-3 py-1.5 hover:bg-zinc-800"
               >
@@ -641,7 +641,7 @@ export function App() {
               <button
                 type="button"
                 onClick={() => {
-                  void runRepeatAction("repeat.key2");
+                  void runRepeatAction("segment.next");
                 }}
                 className="rounded-md border border-zinc-700 px-3 py-1.5 hover:bg-zinc-800"
               >

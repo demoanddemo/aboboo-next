@@ -411,7 +411,11 @@ fn handle_action(
         },
         Action::SeekRegionStart => {
             reset_counters(state);
-            if let Some((from, _)) = active_bounds(state, ctx) {
+            let dur = ctx.segments.media_duration();
+            let target_from = active_bounds(state, ctx).map(|(from, _)| from).or_else(|| {
+                find_current_or_first_selected(state, ctx).map(|s| clamp_pos(s.start, dur))
+            });
+            if let Some(from) = target_from {
                 state.pos = from;
                 play_current_target(state, ctx, cmds);
             }
@@ -434,12 +438,15 @@ fn handle_action(
 fn jump_prev_segment(state: &mut RepeatState, ctx: &RepeatCtx<'_>, cmds: &mut Vec<EngineCmd>) {
     state.region = None;
     reset_counters(state);
+    let dur = ctx.segments.media_duration();
     if let Some(prev_seg) = prev_selected_segment(state, ctx) {
         state.current_segment = Some(prev_seg.id);
+        state.pos = clamp_pos(prev_seg.start, dur);
         play_current_target(state, ctx, cmds);
     } else if let Some(first) = first_selected_segment(ctx) {
         // PLY §2.1: already on first segment -> replay first segment from start.
         state.current_segment = Some(first.id);
+        state.pos = clamp_pos(first.start, dur);
         play_current_target(state, ctx, cmds);
     }
 }
@@ -447,14 +454,16 @@ fn jump_prev_segment(state: &mut RepeatState, ctx: &RepeatCtx<'_>, cmds: &mut Ve
 fn jump_next_segment(state: &mut RepeatState, ctx: &RepeatCtx<'_>, cmds: &mut Vec<EngineCmd>) {
     state.region = None;
     reset_counters(state);
+    let dur = ctx.segments.media_duration();
     if let Some(next_seg) = next_selected_segment(state, ctx) {
         state.current_segment = Some(next_seg.id);
+        state.pos = clamp_pos(next_seg.start, dur);
         play_current_target(state, ctx, cmds);
     } else if let Some(last) = last_selected_segment(ctx) {
         // PLY §2.1: already on last segment -> stop/pause at start of last segment.
         state.current_segment = Some(last.id);
         state.phase = Phase::Idle;
-        state.pos = clamp_pos(last.start, ctx.segments.media_duration());
+        state.pos = clamp_pos(last.start, dur);
         cmds.push(EngineCmd::Seek { to: state.pos });
         cmds.push(EngineCmd::Pause);
     }

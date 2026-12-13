@@ -349,6 +349,16 @@ impl AppService {
     ///
     /// Returns [`AppServiceError::NoActiveSession`] if no media is open.
     pub fn dispatch_action(&mut self, action: Action) -> Result<PlaybackSnapshot, AppServiceError> {
+        if matches!(action, Action::SegmentPrev | Action::SegmentNext) {
+            if let Some(session) = self.session.as_mut() {
+                if let Some(prev_loops) = session.saved_loops_before_region.take() {
+                    session.repeat_state.loops = prev_loops;
+                }
+                if let Some(prev_mode) = session.saved_mode_before_region.take() {
+                    session.repeat_state.mode = prev_mode;
+                }
+            }
+        }
         self.apply_repeat_event(RepeatEvent::Action(action))
     }
 
