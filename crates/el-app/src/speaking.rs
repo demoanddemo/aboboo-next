@@ -101,6 +101,156 @@ pub fn segment_words(segment: &Segment) -> Vec<(String, Ms, Ms)> {
         .collect()
 }
 
+#[allow(clippy::cast_precision_loss)]
+fn compute_smoothed_rms_10ms(samples_16k: &[f32]) -> Vec<f32> {
+    let frame_len = 160_usize; // 10 ms at 16 kHz
+    let n_frames = samples_16k.len() / frame_len;
+    if n_frames == 0 {
+        return Vec::new();
+    }
+    let rms: Vec<f32> = (0..n_frames)
+        .map(|i| {
+            let slice = &samples_16k[i * frame_len..(i + 1) * frame_len];
+            let sum_sq: f32 = slice.iter().map(|&s| s * s).sum();
+            (sum_sq / (frame_len as f32)).sqrt()
+        })
+        .collect();
+    (0..n_frames)
+        .map(|i| {
+            let a = i.saturating_sub(1);
+            let b = (i + 1).min(n_frames - 1);
+            let count = (b - a + 1) as f32;
+            rms[a..=b].iter().sum::<f32>() / count
+        })
+        .collect()
+}
+
+/// Aligns segment words to acoustic speech energy (10 ms RMS envelope) when explicit
+/// word timestamps are absent, trimming leading/trailing silence, discounting internal
+/// pauses, and snapping boundaries to local energy valleys.
+#[allow(
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap
+)]
+pub fn align_segment_words(segment: &Segment, samples_16k: &[f32]) -> Vec<(String, Ms, Ms)> {
+    if segment.text.trim().is_empty() {
+        return Vec::new();
+    }
+    if !segment.words.is_empty() {
+        return segment_words(segment);
+    }
+
+    let tokens = tokenize(&segment.text, "en");
+    let word_texts: Vec<String> = tokens
+        .into_iter()
+        .filter(|t| t.kind != TokenKind::Punct)
+        .map(|t| t.text)
+        .collect();
+    if word_texts.is_empty() {
+        return Vec::new();
+    }
+
+    let smooth = compute_smoothed_rms_10ms(samples_16k);
+    let n_frames = smooth.len();
+    let min_word_frames = 6_usize; // 60 ms minimum per word
+    if n_frames < word_texts.len() * min_word_frames {
+        return segment_words(segment);
+    }
+
+    let peak = smooth.iter().copied().fold(0.0_f32, f32::max);
+    if peak <= 1e-5 {
+        return segment_words(segment);
+    }
+    let speech_thresh = (peak * 0.08).max(0.004);
+
+    let Some(first_active_raw) = smooth.iter().position(|&v| v >= speech_thresh) else {
+        return segment_words(segment);
+    };
+    let Some(last_active_raw) = smooth.iter().rposition(|&v| v >= speech_thresh) else {
+        return segment_words(segment);
+    };
+
+    let first_active = first_active_raw.saturating_sub(2);
+    let last_active = (last_active_raw + 3).min(n_frames - 1);
+    let active_span = last_active.saturating_sub(first_active) + 1;
+    if active_span < word_texts.len() * min_word_frames {
+        return segment_words(segment);
+    }
+
+    if word_texts.len() == 1 {
+        let s = (segment.start.0 + (first_active as i64) * 10).max(segment.start.0);
+        let e = (segment.start.0 + ((last_active + 1) as i64) * 10).min(segment.end.0);
+        return vec![(word_texts[0].clone(), Ms(s), Ms(e.max(s + 60)))];
+    }
+
+    // Cumulative speech-activity weights across [first_active..=last_active].
+    let mut cum = Vec::with_capacity(active_span + 1);
+    cum.push(0.0_f64);
+    for &v in &smooth[first_active..=last_active] {
+        let w = if v >= speech_thresh {
+            1.0_f64
+        } else {
+            0.05_f64
+        };
+        cum.push(cum.last().copied().unwrap_or(0.0) + w);
+    }
+    let total_activity = cum.last().copied().unwrap_or(1.0).max(1e-6);
+
+    let total_chars: usize = word_texts.iter().map(|w| w.chars().count().max(1)).sum();
+    let total_chars_f = (total_chars.max(1)) as f64;
+    let mut acc_chars = 0_usize;
+
+    let mut boundaries = Vec::with_capacity(word_texts.len() + 1);
+    boundaries.push(first_active);
+
+    let search_radius = 12_usize; // +/- 120 ms local valley search
+    for (idx, word) in word_texts.iter().enumerate() {
+        if idx + 1 == word_texts.len() {
+            break;
+        }
+        acc_chars += word.chars().count().max(1);
+        let target_act = (acc_chars as f64 / total_chars_f) * total_activity;
+        let rel_est = cum.partition_point(|&c| c < target_act);
+        let est_frame = (first_active + rel_est).min(last_active);
+
+        let prev_b = boundaries.last().copied().unwrap_or(first_active);
+        let remaining_words = word_texts.len() - idx - 1;
+        let min_b = prev_b + min_word_frames;
+        let max_b = (last_active + 1).saturating_sub(remaining_words * min_word_frames);
+        if min_b >= max_b {
+            boundaries.push(min_b.min(last_active));
+            continue;
+        }
+
+        let win_lo = est_frame.saturating_sub(search_radius).max(min_b);
+        let win_hi = (est_frame + search_radius).min(max_b);
+
+        let mut best_f = est_frame.clamp(min_b, max_b);
+        let mut best_val = f32::MAX;
+        for (f, &val) in smooth.iter().enumerate().take(win_hi + 1).skip(win_lo) {
+            let better = val < best_val - 1e-5
+                || ((val - best_val).abs() <= 1e-5
+                    && f.abs_diff(est_frame) < best_f.abs_diff(est_frame));
+            if better {
+                best_val = val;
+                best_f = f;
+            }
+        }
+        boundaries.push(best_f);
+    }
+    boundaries.push(last_active + 1);
+
+    let mut out = Vec::with_capacity(word_texts.len());
+    for (idx, word) in word_texts.into_iter().enumerate() {
+        let s =
+            (segment.start.0 + (boundaries[idx] as i64) * 10).clamp(segment.start.0, segment.end.0);
+        let e = (segment.start.0 + (boundaries[idx + 1] as i64) * 10).clamp(s, segment.end.0);
+        out.push((word, Ms(s), Ms(e)));
+    }
+    out
+}
+
 /// Resamples mono `f32` audio from `src_rate` Hz to 16 kHz mono `f32`.
 pub fn resample_f32_to_16khz(samples: &[f32], src_rate: u32) -> Vec<f32> {
     if samples.is_empty() || src_rate == 0 {
@@ -270,4 +420,45 @@ pub fn save_and_score_recording(
         ref_wave,
         user_wave,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use el_model::SegmentId;
+
+    #[test]
+    fn align_segment_words_skips_silence_and_snaps_to_valleys() {
+        // 3.0s segment: 500ms silence, 400ms burst ("hello"), 600ms silence, 500ms burst ("world"), 1000ms silence
+        let mut samples = vec![0.0_f32; 48_000];
+        for s in &mut samples[8_000..14_400] {
+            *s = 0.5;
+        }
+        for s in &mut samples[24_000..32_000] {
+            *s = 0.5;
+        }
+        let seg = Segment {
+            id: SegmentId(Ulid::from_parts(1, 1)),
+            origin: Vec::new(),
+            start: Ms(1_000),
+            end: Ms(4_000),
+            text: "hello world".to_string(),
+            translation: String::new(),
+            note: String::new(),
+            speaker: None,
+            selected: true,
+            check_text: None,
+            needs_text: false,
+            words: Vec::new(),
+        };
+        let aligned = align_segment_words(&seg, &samples);
+        assert_eq!(aligned.len(), 2);
+        // Word 1 ("hello") should start near 1500ms (trimmed 500ms leading silence)
+        assert!(aligned[0].1 .0 >= 1_450 && aligned[0].1 .0 <= 1_550);
+        // Word 2 ("world") should end near 3000ms (trimmed 1000ms trailing silence)
+        assert!(aligned[1].2 .0 >= 2_950 && aligned[1].2 .0 <= 3_050);
+        // Boundary between "hello" and "world" should land in the silence gap [1900ms..2500ms]
+        assert!(aligned[0].2 .0 >= 1_850 && aligned[0].2 .0 <= 2_550);
+        assert_eq!(aligned[0].2, aligned[1].1);
+    }
 }

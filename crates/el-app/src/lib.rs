@@ -1308,6 +1308,13 @@ impl AppService {
             .iter()
             .find(|s| s.id == target_id)
             .ok_or(ModelError::NotFound)?;
+        if seg.words.is_empty() {
+            if let Ok(samples_16k) =
+                speaking::extract_ref_16k(&session.pcm_path, seg.start, seg.end)
+            {
+                return Ok(speaking::align_segment_words(seg, &samples_16k));
+            }
+        }
         Ok(speaking::segment_words(seg))
     }
 
