@@ -217,6 +217,7 @@ fn load_segments(
     Ok(SegmentList::new(segs, duration_ms).ok())
 }
 
+#[allow(dead_code)]
 pub fn save_segment_word_timings(
     storage: &mut Storage,
     segment_id: &str,

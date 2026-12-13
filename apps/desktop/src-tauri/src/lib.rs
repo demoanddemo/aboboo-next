@@ -827,6 +827,13 @@ fn start_recording(state: State<'_, ManagedApp>) -> Result<(), AppError> {
 }
 
 #[tauri::command]
+fn cancel_recording(state: State<'_, ManagedApp>) -> Result<(), AppError> {
+    let mut svc = lock_app(&state)?;
+    svc.cancel_recording();
+    Ok(())
+}
+
+#[tauri::command]
 fn poll_recording_level(state: State<'_, ManagedApp>) -> Result<f32, AppError> {
     let svc = lock_app(&state)?;
     Ok(svc.recording_level())
@@ -1395,6 +1402,7 @@ fn build_specta() -> Builder<tauri::Wry> {
         log_study_checkin,
         get_study_stats,
         start_recording,
+        cancel_recording,
         poll_recording_level,
         stop_recording_and_score,
         transcribe_media,

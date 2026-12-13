@@ -668,6 +668,16 @@ export function App() {
           onPlayFromStart={() => {
             void runRepeatAction("seek.regionStart");
           }}
+          onPrevSegment={() => {
+            void commands.clearRegion().finally(() => {
+              void runRepeatAction("segment.prev");
+            });
+          }}
+          onNextSegment={() => {
+            void commands.clearRegion().finally(() => {
+              void runRepeatAction("segment.next");
+            });
+          }}
         />
       )}
 

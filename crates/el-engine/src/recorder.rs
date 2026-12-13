@@ -107,6 +107,37 @@ impl Drop for CpalRecorder {
     }
 }
 
+fn push_input_samples<T: Copy, F: Fn(T) -> f32>(
+    data: &[T],
+    ch: usize,
+    running: &AtomicBool,
+    level_cb: &AtomicU32,
+    prod: &mut rtrb::Producer<f32>,
+    to_f32: F,
+) {
+    if !running.load(Ordering::Relaxed) {
+        return;
+    }
+    let mut sum_sq = 0.0_f32;
+    let mut frames = 0_usize;
+    for frame in data.chunks_exact(ch) {
+        let mut mono = 0.0_f32;
+        for &s in frame {
+            mono += to_f32(s);
+        }
+        #[allow(clippy::cast_precision_loss)]
+        let mono = mono / (ch as f32);
+        sum_sq += mono * mono;
+        frames += 1;
+        let _ = prod.push(mono);
+    }
+    if frames > 0 {
+        #[allow(clippy::cast_precision_loss)]
+        let rms = (sum_sq / (frames as f32)).sqrt().clamp(0.0, 1.0);
+        level_cb.store(rms.to_bits(), Ordering::Relaxed);
+    }
+}
+
 fn run_input_stream(
     mut prod: rtrb::Producer<f32>,
     running_cb: Arc<AtomicBool>,
@@ -142,27 +173,27 @@ fn run_input_stream(
         SampleFormat::F32 => device.build_input_stream(
             &config,
             move |data: &[f32], _: &cpal::InputCallbackInfo| {
-                if !running_cb.load(Ordering::Relaxed) {
-                    return;
-                }
-                let mut sum_sq = 0.0_f32;
-                let mut frames = 0_usize;
-                for frame in data.chunks_exact(ch) {
-                    let mut mono = 0.0_f32;
-                    for &s in frame {
-                        mono += s;
-                    }
-                    #[allow(clippy::cast_precision_loss)]
-                    let mono = mono / (ch as f32);
-                    sum_sq += mono * mono;
-                    frames += 1;
-                    let _ = prod.push(mono);
-                }
-                if frames > 0 {
-                    #[allow(clippy::cast_precision_loss)]
-                    let rms = (sum_sq / (frames as f32)).sqrt().clamp(0.0, 1.0);
-                    level_cb.store(rms.to_bits(), Ordering::Relaxed);
-                }
+                push_input_samples(data, ch, &running_cb, &level_cb, &mut prod, |s| s);
+            },
+            |_err| {},
+            None,
+        ),
+        SampleFormat::I16 => device.build_input_stream(
+            &config,
+            move |data: &[i16], _: &cpal::InputCallbackInfo| {
+                push_input_samples(data, ch, &running_cb, &level_cb, &mut prod, |s| {
+                    f32::from(s) / f32::from(i16::MAX)
+                });
+            },
+            |_err| {},
+            None,
+        ),
+        SampleFormat::U16 => device.build_input_stream(
+            &config,
+            move |data: &[u16], _: &cpal::InputCallbackInfo| {
+                push_input_samples(data, ch, &running_cb, &level_cb, &mut prod, |s| {
+                    (f32::from(s) - 32768.0) / 32768.0
+                });
             },
             |_err| {},
             None,

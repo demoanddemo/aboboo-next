@@ -33,6 +33,7 @@ export const commands = {
 	logStudyCheckin: (date: string, activity: string, activeMs: number | null, options?: InvokeOptions) => __TAURI_INVOKE<StudyStatsViewDto>("log_study_checkin", { date, activity, activeMs }, options),
 	getStudyStats: (today: string, options?: InvokeOptions) => __TAURI_INVOKE<StudyStatsViewDto>("get_study_stats", { today }, options),
 	startRecording: (options?: InvokeOptions) => __TAURI_INVOKE<null>("start_recording", undefined, options),
+	cancelRecording: (options?: InvokeOptions) => __TAURI_INVOKE<null>("cancel_recording", undefined, options),
 	pollRecordingLevel: (options?: InvokeOptions) => __TAURI_INVOKE<number | null>("poll_recording_level", undefined, options),
 	stopRecordingAndScore: (segmentId: string, startMs: number | null, endMs: number | null, options?: InvokeOptions) => __TAURI_INVOKE<SpeakingScoreViewDto>("stop_recording_and_score", { segmentId, startMs, endMs }, options),
 	transcribeMedia: (lang: string | null, options?: InvokeOptions) => __TAURI_INVOKE<SegmentViewDto[]>("transcribe_media", { lang }, options),

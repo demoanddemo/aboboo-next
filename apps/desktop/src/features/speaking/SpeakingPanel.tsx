@@ -18,6 +18,8 @@ interface SpeakingPanelProps {
   onRateChange: (rate: number) => void;
   onTogglePlay: () => void;
   onPlayFromStart: () => void;
+  onPrevSegment: () => void;
+  onNextSegment: () => void;
 }
 
 function buildF0Path(contour: (number | null)[], width: number, height: number): string {
@@ -79,6 +81,8 @@ export function SpeakingPanel({
   onRateChange,
   onTogglePlay,
   onPlayFromStart,
+  onPrevSegment,
+  onNextSegment,
 }: SpeakingPanelProps) {
   const { t } = useTranslation();
   const [recording, setRecording] = useState(false);
@@ -103,6 +107,8 @@ export function SpeakingPanel({
     selectedWordIdx !== null ? (words[selectedWordIdx] ?? null) : null;
   const hasWordRegionRef = useRef(false);
   hasWordRegionRef.current = selectedWord !== null;
+  const isRecordingRef = useRef(false);
+  isRecordingRef.current = recording;
   const activeSegmentId = activeSegment?.id ?? null;
   const activeSegmentStartMs = activeSegment?.startMs ?? 0;
   const activeSegmentEndMs = activeSegment?.endMs ?? 0;
@@ -111,6 +117,9 @@ export function SpeakingPanel({
 
   useEffect(() => {
     return () => {
+      if (isRecordingRef.current) {
+        void commands.cancelRecording();
+      }
       if (hasWordRegionRef.current) {
         void commands.clearRegion();
       }
@@ -118,6 +127,11 @@ export function SpeakingPanel({
   }, []);
 
   useEffect(() => {
+    if (isRecordingRef.current) {
+      setRecording(false);
+      setShadowing(false);
+      void commands.cancelRecording();
+    }
     setSelectedWordIdx(null);
     setScore(null);
     if (activeSegmentId === null) {
@@ -309,6 +323,9 @@ export function SpeakingPanel({
     if (liveWavePathRef.current !== null) liveWavePathRef.current.setAttribute("d", "");
     if (levelBarRef.current !== null) levelBarRef.current.style.width = "0%";
     setShadowing(withShadowing);
+    if (!withShadowing && isPlaying) {
+      onTogglePlay();
+    }
     void commands
       .startRecording()
       .then(() => {
@@ -371,6 +388,15 @@ export function SpeakingPanel({
       });
   };
 
+  const handleCancelRecording = (): void => {
+    setRecording(false);
+    setShadowing(false);
+    if (isPlaying) {
+      onTogglePlay();
+    }
+    void commands.cancelRecording();
+  };
+
   const playBtnLabel = isPlaying
     ? t("speaking.pauseReference")
     : playbackPhase === "pausedPlaying" || playbackPhase === "pausedAfterWait"
@@ -382,7 +408,25 @@ export function SpeakingPanel({
   return (
     <section className="flex flex-col gap-4 rounded-lg border border-zinc-800 bg-zinc-900/70 p-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h2 className="text-sm font-semibold text-zinc-200">{t("speaking.title")}</h2>
+        <div className="flex items-center gap-2">
+          <h2 className="text-sm font-semibold text-zinc-200">{t("speaking.title")}</h2>
+          <button
+            type="button"
+            disabled={recording || scoring}
+            onClick={onPrevSegment}
+            className="rounded border border-zinc-700 px-2 py-0.5 text-xs text-zinc-300 hover:bg-zinc-800 disabled:opacity-40"
+          >
+            {t("player.prevSegment")}
+          </button>
+          <button
+            type="button"
+            disabled={recording || scoring}
+            onClick={onNextSegment}
+            className="rounded border border-zinc-700 px-2 py-0.5 text-xs text-zinc-300 hover:bg-zinc-800 disabled:opacity-40"
+          >
+            {t("player.nextSegment")}
+          </button>
+        </div>
         <div className="flex flex-wrap items-center gap-2">
           <div className="flex items-center gap-1 rounded border border-zinc-800 bg-zinc-950/60 px-1.5 py-0.5">
             <span className="px-1 text-[11px] text-zinc-400">{t("speaking.speed")}</span>
@@ -459,13 +503,22 @@ export function SpeakingPanel({
               </button>
             </>
           ) : (
-            <button
-              type="button"
-              onClick={handleStopAndScore}
-              className="rounded bg-emerald-600 px-3 py-1 text-xs font-medium text-white hover:bg-emerald-500"
-            >
-              {t("speaking.stopAndScore")}
-            </button>
+            <>
+              <button
+                type="button"
+                onClick={handleCancelRecording}
+                className="rounded border border-zinc-700 px-2.5 py-1 text-xs text-zinc-300 hover:bg-zinc-800"
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                onClick={handleStopAndScore}
+                className="rounded bg-emerald-600 px-3 py-1 text-xs font-medium text-white hover:bg-emerald-500"
+              >
+                {t("speaking.stopAndScore")}
+              </button>
+            </>
           )}
         </div>
       </div>

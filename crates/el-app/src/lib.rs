@@ -864,6 +864,11 @@ impl AppService {
         Ok(())
     }
 
+    /// Cancels an active recording without scoring and releases the microphone.
+    pub fn cancel_recording(&mut self) {
+        self.recorder = None;
+    }
+
     /// Returns the current RMS microphone input level (`0.0..=1.0`).
     pub fn recording_level(&self) -> f32 {
         self.recorder
@@ -1310,7 +1315,7 @@ impl AppService {
         segment_id: &str,
     ) -> Result<Vec<(String, Ms, Ms)>, AppServiceError> {
         let target_id = parse_segment_id(segment_id)?;
-        let (mut seg, pcm_path) = {
+        let (seg, pcm_path) = {
             let session = self
                 .session
                 .as_ref()
@@ -1328,20 +1333,6 @@ impl AppService {
             return Ok(speaking::segment_words(&seg));
         }
         if let Ok(samples_16k) = speaking::extract_ref_16k(&pcm_path, seg.start, seg.end) {
-            let cache_dir = self.data_dir.join("cache");
-            if let Some(timings) =
-                speaking::forced_align_segment_words(&seg, &samples_16k, &cache_dir)
-            {
-                if let Some(session) = self.session.as_mut() {
-                    session
-                        .segments
-                        .set_segment_words(target_id, timings.clone());
-                }
-                let _ =
-                    persistence::save_segment_word_timings(&mut self.storage, segment_id, &timings);
-                seg.words = timings;
-                return Ok(speaking::segment_words(&seg));
-            }
             return Ok(speaking::align_segment_words(&seg, &samples_16k));
         }
         Ok(speaking::segment_words(&seg))
