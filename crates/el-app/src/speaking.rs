@@ -3,7 +3,7 @@
 use el_dictation::{estimate_word_timings, tokenize, TokenKind};
 use el_dsp::{downsample_to_16khz_mono, ANALYSIS_SAMPLE_RATE_HZ};
 use el_engine::PcmCacheReader;
-use el_model::{Ms, SampleRate, Segment};
+use el_model::{Ms, SampleRate, Segment, TimingSource, WordTiming};
 use el_scoring::score_prosody;
 use el_storage::Storage;
 use hound::{SampleFormat, WavSpec, WavWriter};
@@ -123,6 +123,73 @@ fn compute_smoothed_rms_10ms(samples_16k: &[f32]) -> Vec<f32> {
             rms[a..=b].iter().sum::<f32>() / count
         })
         .collect()
+}
+
+/// Runs `Wav2Vec2` CTC forced alignment for `segment` when local ASR Python/torchaudio
+/// is configured, returning token-indexed [`WordTiming`]s on success.
+pub fn forced_align_segment_words(
+    segment: &Segment,
+    samples_16k: &[f32],
+    cache_dir: &Path,
+) -> Option<Vec<WordTiming>> {
+    if segment.text.trim().is_empty() || samples_16k.is_empty() {
+        return None;
+    }
+    let cfg = el_asr::detect_local_asr_config().ok()?;
+    let tokens = tokenize(&segment.text, "en");
+    let word_items: Vec<(u32, String)> = tokens
+        .into_iter()
+        .enumerate()
+        .filter_map(|(idx, tok)| {
+            if tok.kind == TokenKind::Punct {
+                return None;
+            }
+            let tidx = u32::try_from(idx).ok()?;
+            Some((tidx, tok.text))
+        })
+        .collect();
+    if word_items.is_empty() {
+        return None;
+    }
+
+    let _ = fs::create_dir_all(cache_dir);
+    let tmp_wav = cache_dir.join("word_align_16k.wav");
+    let spec = WavSpec {
+        channels: 1,
+        sample_rate: ANALYSIS_SAMPLE_RATE_HZ,
+        bits_per_sample: 16,
+        sample_format: SampleFormat::Int,
+    };
+    {
+        let mut writer = WavWriter::create(&tmp_wav, spec).ok()?;
+        for &s in samples_16k {
+            #[allow(clippy::cast_possible_truncation)]
+            let q = (s.clamp(-1.0, 1.0) * 32767.0).round() as i16;
+            writer.write_sample(q).ok()?;
+        }
+        writer.finalize().ok()?;
+    }
+
+    let word_texts: Vec<String> = word_items.iter().map(|(_, w)| w.clone()).collect();
+    let aligned = el_asr::align_words_wav(&tmp_wav, &word_texts, segment.start.0, &cfg).ok();
+    let _ = fs::remove_file(&tmp_wav);
+    let aligned = aligned?;
+    if aligned.len() != word_items.len() {
+        return None;
+    }
+
+    Some(
+        word_items
+            .into_iter()
+            .zip(aligned)
+            .map(|((token_index, _), (s, e))| WordTiming {
+                token_index,
+                start: Ms(s.clamp(segment.start.0, segment.end.0)),
+                end: Ms(e.clamp(s.clamp(segment.start.0, segment.end.0), segment.end.0)),
+                source: TimingSource::ForcedAlign,
+            })
+            .collect(),
+    )
 }
 
 /// Aligns segment words to acoustic speech energy (10 ms RMS envelope) when explicit

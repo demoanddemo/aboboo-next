@@ -1126,7 +1126,7 @@ fn get_segment_words(
     state: State<'_, ManagedApp>,
     segment_id: String,
 ) -> Result<Vec<WordTimingViewDto>, AppError> {
-    let svc = lock_app(&state)?;
+    let mut svc = lock_app(&state)?;
     let words = svc.segment_words(&segment_id)?;
     Ok(words
         .into_iter()

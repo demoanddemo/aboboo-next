@@ -96,22 +96,32 @@ pub fn detect_local_asr_config() -> Result<AsrConfig, AsrError> {
 }
 
 fn find_asr_script() -> Option<PathBuf> {
-    if let Some(p) = std::env::var_os("ECHOLOOP_ASR_SCRIPT").map(PathBuf::from) {
+    find_tool_script("ECHOLOOP_ASR_SCRIPT", "asr_transcribe.py")
+}
+
+/// Locates `tools/word_align.py` for forced word-level alignment.
+#[must_use]
+pub fn find_word_align_script() -> Option<PathBuf> {
+    find_tool_script("ECHOLOOP_WORD_ALIGN_SCRIPT", "word_align.py")
+}
+
+fn find_tool_script(env_var: &str, filename: &str) -> Option<PathBuf> {
+    if let Some(p) = std::env::var_os(env_var).map(PathBuf::from) {
         if p.exists() {
             return Some(p);
         }
     }
     let mut candidates = Vec::new();
     if let Ok(cwd) = std::env::current_dir() {
-        candidates.push(cwd.join("tools").join("asr_transcribe.py"));
+        candidates.push(cwd.join("tools").join(filename));
         if let Some(p1) = cwd.parent() {
-            candidates.push(p1.join("tools").join("asr_transcribe.py"));
+            candidates.push(p1.join("tools").join(filename));
             if let Some(p2) = p1.parent() {
-                candidates.push(p2.join("tools").join("asr_transcribe.py"));
+                candidates.push(p2.join("tools").join(filename));
             }
         }
     }
-    candidates.push(PathBuf::from(r"P:\aboboo-next\tools\asr_transcribe.py"));
+    candidates.push(PathBuf::from(r"P:\aboboo-next\tools").join(filename));
     candidates.into_iter().find(|p| p.exists())
 }
 
@@ -252,6 +262,62 @@ fn transcribe_wav_inner<F: FnMut(u32, u32)>(
         return Ok(parsed.segments);
     }
     parse_asr_stdout(&stdout)
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AlignedWordJson {
+    start_ms: i64,
+    end_ms: i64,
+}
+
+/// Runs `Wav2Vec2` CTC forced alignment on a 16 kHz mono WAV clip for `words`.
+///
+/// # Errors
+///
+/// Returns [`AsrError`] if `word_align.py` is missing or the Python process fails.
+pub fn align_words_wav(
+    wav_path: &Path,
+    words: &[String],
+    offset_ms: i64,
+    cfg: &AsrConfig,
+) -> Result<Vec<(i64, i64)>, AsrError> {
+    if words.is_empty() {
+        return Ok(Vec::new());
+    }
+    let script_path = find_word_align_script().ok_or_else(|| {
+        AsrError::NotConfigured("could not locate tools/word_align.py".to_string())
+    })?;
+    let words_json = serde_json::to_string(words)?;
+    let mut cmd = Command::new(&cfg.python_exe);
+    cmd.arg(&script_path)
+        .arg("--audio")
+        .arg(wav_path)
+        .arg("--words-json")
+        .arg(&words_json)
+        .arg("--offset-ms")
+        .arg(offset_ms.to_string())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let output = cmd.output()?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(AsrError::Failed(stderr.trim().to_string()));
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let trimmed = stdout
+        .lines()
+        .rev()
+        .find(|line| line.trim_start().starts_with('['))
+        .unwrap_or(&stdout);
+    let parsed: Vec<AlignedWordJson> = serde_json::from_str(trimmed)?;
+    Ok(parsed.into_iter().map(|w| (w.start_ms, w.end_ms)).collect())
 }
 
 #[cfg(test)]

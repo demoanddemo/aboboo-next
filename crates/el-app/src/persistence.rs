@@ -1,9 +1,10 @@
 //! SQLite persistence helpers for workspaces, segments, playback state, and edit logs (`T-109`, `T-203`).
 
-use el_model::{EditOp, Ms, Segment, SegmentId, SegmentList};
+use el_model::{EditOp, Ms, Segment, SegmentId, SegmentList, TimingSource, WordTiming};
 use el_repeat::{RepeatMode, RepeatState};
 use el_storage::Storage;
 use rusqlite::{params, OptionalExtension};
+use std::collections::HashMap;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 use ulid::Ulid;
@@ -184,7 +185,64 @@ fn load_segments(
         return Ok(None);
     }
 
+    let mut wt_stmt = storage.conn().prepare(
+        "SELECT wt.segment_id, wt.token_index, wt.start_ms, wt.end_ms
+         FROM word_timing wt
+         JOIN segment s ON wt.segment_id = s.id
+         WHERE s.workspace_id = ?1
+         ORDER BY wt.segment_id, wt.token_index",
+    )?;
+    let mut wt_rows = wt_stmt.query([workspace_id])?;
+    let mut by_seg: HashMap<String, Vec<WordTiming>> = HashMap::new();
+    while let Some(r) = wt_rows.next()? {
+        let seg_id: String = r.get(0)?;
+        let token_idx: i64 = r.get(1)?;
+        let start_ms: i64 = r.get(2)?;
+        let end_ms: i64 = r.get(3)?;
+        if let Ok(token_index) = u32::try_from(token_idx) {
+            by_seg.entry(seg_id).or_default().push(WordTiming {
+                token_index,
+                start: Ms(start_ms),
+                end: Ms(end_ms),
+                source: TimingSource::ForcedAlign,
+            });
+        }
+    }
+    for seg in &mut segs {
+        if let Some(words) = by_seg.remove(&seg.id.0.to_string()) {
+            seg.words = words;
+        }
+    }
+
     Ok(SegmentList::new(segs, duration_ms).ok())
+}
+
+pub fn save_segment_word_timings(
+    storage: &mut Storage,
+    segment_id: &str,
+    words: &[WordTiming],
+) -> Result<(), AppServiceError> {
+    let tx = storage.conn_mut().transaction()?;
+    tx.execute(
+        "DELETE FROM word_timing WHERE segment_id = ?1",
+        [segment_id],
+    )?;
+    {
+        let mut stmt = tx.prepare(
+            "INSERT INTO word_timing (segment_id, token_index, start_ms, end_ms, source)
+             VALUES (?1, ?2, ?3, ?4, 'forced_align')",
+        )?;
+        for wt in words {
+            stmt.execute(params![
+                segment_id,
+                i64::from(wt.token_index),
+                wt.start.0,
+                wt.end.0,
+            ])?;
+        }
+    }
+    tx.commit()?;
+    Ok(())
 }
 
 pub fn save_segments(
@@ -217,6 +275,23 @@ pub fn save_segments(
                 i64::from(seg.check_text.is_some()),
                 i64::from(seg.needs_text),
             ])?;
+        }
+    }
+    {
+        let mut wt_stmt = tx.prepare(
+            "INSERT INTO word_timing (segment_id, token_index, start_ms, end_ms, source)
+             VALUES (?1, ?2, ?3, ?4, 'forced_align')",
+        )?;
+        for seg in segments.as_slice() {
+            let sid = seg.id.0.to_string();
+            for wt in &seg.words {
+                wt_stmt.execute(params![
+                    sid,
+                    i64::from(wt.token_index),
+                    wt.start.0,
+                    wt.end.0,
+                ])?;
+            }
         }
     }
     tx.commit()?;

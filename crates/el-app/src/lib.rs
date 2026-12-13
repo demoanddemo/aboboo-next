@@ -1288,34 +1288,53 @@ impl AppService {
         Ok(segments_to_dtos(&session.segments))
     }
 
-    /// Returns word timings for a segment (explicit timings if present, else proportional estimates).
+    /// Returns word timings for a segment (explicit/cached forced-aligned timings if present,
+    /// otherwise runs `Wav2Vec2` CTC forced alignment when available and persists to `SQLite`,
+    /// falling back to acoustic energy alignment).
     ///
     /// # Errors
     ///
     /// Returns [`AppServiceError`] if no session is active or the segment does not exist.
     pub fn segment_words(
-        &self,
+        &mut self,
         segment_id: &str,
     ) -> Result<Vec<(String, Ms, Ms)>, AppServiceError> {
-        let session = self
-            .session
-            .as_ref()
-            .ok_or(AppServiceError::NoActiveSession)?;
         let target_id = parse_segment_id(segment_id)?;
-        let seg = session
-            .segments
-            .as_slice()
-            .iter()
-            .find(|s| s.id == target_id)
-            .ok_or(ModelError::NotFound)?;
-        if seg.words.is_empty() {
-            if let Ok(samples_16k) =
-                speaking::extract_ref_16k(&session.pcm_path, seg.start, seg.end)
-            {
-                return Ok(speaking::align_segment_words(seg, &samples_16k));
-            }
+        let (mut seg, pcm_path) = {
+            let session = self
+                .session
+                .as_ref()
+                .ok_or(AppServiceError::NoActiveSession)?;
+            let seg = session
+                .segments
+                .as_slice()
+                .iter()
+                .find(|s| s.id == target_id)
+                .ok_or(ModelError::NotFound)?
+                .clone();
+            (seg, session.pcm_path.clone())
+        };
+        if !seg.words.is_empty() {
+            return Ok(speaking::segment_words(&seg));
         }
-        Ok(speaking::segment_words(seg))
+        if let Ok(samples_16k) = speaking::extract_ref_16k(&pcm_path, seg.start, seg.end) {
+            let cache_dir = self.data_dir.join("cache");
+            if let Some(timings) =
+                speaking::forced_align_segment_words(&seg, &samples_16k, &cache_dir)
+            {
+                if let Some(session) = self.session.as_mut() {
+                    session
+                        .segments
+                        .set_segment_words(target_id, timings.clone());
+                }
+                let _ =
+                    persistence::save_segment_word_timings(&mut self.storage, segment_id, &timings);
+                seg.words = timings;
+                return Ok(speaking::segment_words(&seg));
+            }
+            return Ok(speaking::align_segment_words(&seg, &samples_16k));
+        }
+        Ok(speaking::segment_words(&seg))
     }
 
     /// Sets an A-B region `[from, to)` and starts repeat-loop playback for word/phrase practice.

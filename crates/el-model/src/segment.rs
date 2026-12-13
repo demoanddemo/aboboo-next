@@ -260,6 +260,16 @@ impl SegmentList {
         self.segments.iter().find(|s| s.id == id)
     }
 
+    /// Updates cached word-level timestamps on a segment without altering segment bounds.
+    pub fn set_segment_words(&mut self, id: SegmentId, words: Vec<WordTiming>) -> bool {
+        if let Some(seg) = self.segments.iter_mut().find(|s| s.id == id) {
+            seg.words = words;
+            true
+        } else {
+            false
+        }
+    }
+
     fn index_of(&self, id: SegmentId) -> Result<usize, ModelError> {
         self.segments
             .iter()
