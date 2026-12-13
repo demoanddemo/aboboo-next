@@ -150,6 +150,7 @@ struct ActiveSession {
     toolbar_rate: f32,
     toolbar_volume: f32,
     custom_pause: Ms,
+    wait_deadline: Option<(std::time::Instant, u64)>,
     output: Option<CpalOutput>,
 }
 
@@ -331,6 +332,7 @@ impl AppService {
             toolbar_rate: resume_rate,
             toolbar_volume: resume_vol,
             custom_pause: Ms(800),
+            wait_deadline: None,
             output,
         });
 
@@ -797,6 +799,25 @@ impl AppService {
             );
             session.repeat_state = next_state;
             forward_cmds(session, &cmds);
+        }
+
+        if let Some((deadline, token)) = session.wait_deadline {
+            if std::time::Instant::now() >= deadline {
+                session.wait_deadline = None;
+                let ctx = RepeatCtx {
+                    segments: &session.segments,
+                    toolbar_rate: session.toolbar_rate,
+                    toolbar_volume: session.toolbar_volume,
+                    custom_pause: session.custom_pause,
+                };
+                let (next_state, cmds) = step(
+                    &session.repeat_state,
+                    RepeatEvent::PauseElapsed { token },
+                    &ctx,
+                );
+                session.repeat_state = next_state;
+                forward_cmds(session, &cmds);
+            }
         }
 
         Some(build_playback_snapshot(session))
@@ -1280,16 +1301,12 @@ impl AppService {
         Ok(speaking::segment_words(seg))
     }
 
-    /// Sets an A-B region `[from, to)` and starts playback for word/phrase repeat practice.
+    /// Sets an A-B region `[from, to)` and starts repeat-loop playback for word/phrase practice.
     ///
     /// # Errors
     ///
     /// Returns [`AppServiceError`] if no session is active or `to <= from`.
     pub fn play_region(&mut self, from: Ms, to: Ms) -> Result<PlaybackSnapshot, AppServiceError> {
-        let session = self
-            .session
-            .as_mut()
-            .ok_or(AppServiceError::NoActiveSession)?;
         if to <= from {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
@@ -1297,20 +1314,37 @@ impl AppService {
             )
             .into());
         }
-        session.repeat_state.region = Some(Region { from, to });
-        session.repeat_state.pos = from;
-        session.repeat_state.phase = Phase::Playing;
-        session.repeat_state.active_token = session.repeat_state.active_token.wrapping_add(1);
-        let token = session.repeat_state.active_token;
-        let cmd = EngineCmd::PlayRange {
-            from,
-            to: Some(to),
-            rate: session.toolbar_rate,
-            volume: session.toolbar_volume,
-            token,
+        let min_end = Ms(to.0.max(from.0 + 120));
+        self.apply_repeat_event(RepeatEvent::DragSelect { from, to: min_end })
+    }
+
+    /// Clears any active A-B region and pauses playback.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AppServiceError::NoActiveSession`] if no media is open.
+    pub fn clear_region(&mut self) -> Result<PlaybackSnapshot, AppServiceError> {
+        let should_pause = {
+            let session = self
+                .session
+                .as_mut()
+                .ok_or(AppServiceError::NoActiveSession)?;
+            session.repeat_state.region = None;
+            session.wait_deadline = None;
+            matches!(
+                session.repeat_state.phase,
+                el_repeat::Phase::Playing | el_repeat::Phase::WaitingPause
+            )
         };
-        forward_cmds(session, &[cmd]);
-        Ok(build_playback_snapshot(session))
+        if should_pause {
+            self.apply_repeat_event(RepeatEvent::Action(Action::TransportToggle))
+        } else {
+            let session = self
+                .session
+                .as_ref()
+                .ok_or(AppServiceError::NoActiveSession)?;
+            Ok(build_playback_snapshot(session))
+        }
     }
 
     /// Returns the active media duration, if any.
@@ -1347,6 +1381,18 @@ impl AppService {
 }
 
 fn forward_cmds(session: &mut ActiveSession, cmds: &[EngineCmd]) {
+    for cmd in cmds {
+        match cmd {
+            EngineCmd::Wait { ms, token } => {
+                let dur = std::time::Duration::from_millis(u64::try_from(ms.0.max(0)).unwrap_or(0));
+                session.wait_deadline = Some((std::time::Instant::now() + dur, *token));
+            }
+            EngineCmd::PlayRange { .. } | EngineCmd::Resume | EngineCmd::Stop => {
+                session.wait_deadline = None;
+            }
+            EngineCmd::Pause | EngineCmd::Seek { .. } => {}
+        }
+    }
     let Some(out) = session.output.as_mut() else {
         return;
     };

@@ -51,6 +51,7 @@ export const commands = {
 	getReferenceWaveform: (segmentId: string, startMs: number | null, endMs: number | null, options?: InvokeOptions) => __TAURI_INVOKE<(number | null)[]>("get_reference_waveform", { segmentId, startMs, endMs }, options),
 	getSegmentWords: (segmentId: string, options?: InvokeOptions) => __TAURI_INVOKE<WordTimingViewDto[]>("get_segment_words", { segmentId }, options),
 	playRegion: (fromMs: number | null, toMs: number | null, options?: InvokeOptions) => __TAURI_INVOKE<PlaybackViewDto_Serialize>("play_region", { fromMs, toMs }, options),
+	clearRegion: (options?: InvokeOptions) => __TAURI_INVOKE<PlaybackViewDto_Serialize>("clear_region", undefined, options),
 };
 
 /** Built-in Tauri events */

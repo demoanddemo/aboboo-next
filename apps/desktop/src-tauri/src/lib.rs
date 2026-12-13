@@ -1150,6 +1150,13 @@ fn play_region(
 }
 
 #[tauri::command]
+fn clear_region(state: State<'_, ManagedApp>) -> Result<PlaybackViewDto, AppError> {
+    let mut svc = lock_app(&state)?;
+    let snap = svc.clear_region()?;
+    Ok(playback_to_dto(snap))
+}
+
+#[tauri::command]
 #[allow(clippy::cast_precision_loss)]
 fn get_study_stats(
     state: State<'_, ManagedApp>,
@@ -1299,7 +1306,8 @@ fn build_specta() -> Builder<tauri::Wry> {
         merge_audio_files,
         get_reference_waveform,
         get_segment_words,
-        play_region
+        play_region,
+        clear_region
     ])
 }
 

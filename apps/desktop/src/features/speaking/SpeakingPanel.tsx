@@ -274,6 +274,7 @@ export function SpeakingPanel({ activeSegment, onPlayReference }: SpeakingPanelP
               type="button"
               onClick={() => {
                 setSelectedWordIdx(null);
+                void commands.clearRegion();
               }}
               className={`rounded px-2 py-0.5 text-xs ${
                 selectedWordIdx === null
