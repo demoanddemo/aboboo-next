@@ -63,18 +63,6 @@ test('repeat gap cancellation does not restart playback',async({page})=>{
 
 test('A-B repeat stops at interior boundary with measured overshoot',async({page})=>{
  await load(page);
- const canvas=page.locator('.wave-surface canvas');
- const box=await canvas.boundingBox();if(!box)throw Error('missing canvas');
- await page.mouse.move(box.x+box.width*.25,box.y+30);
- await page.mouse.down();await page.mouse.move(box.x+box.width*.5,box.y+30,{steps:10});await page.mouse.up();
- // Pointer coordinates are quantized to CSS pixels; verify the drag within 20 ms,
- // then use exact subtitle timestamps to isolate repeat-clock accuracy.
- const region=page.locator('.region-list button[aria-pressed=true]');
- await expect(region).toBeVisible();
- const bounds=(await region.innerText()).match(/(\d+\.\d+)s\s*–\s*(\d+\.\d+)s/);
- expect(bounds).not.toBeNull();
- expect(Math.abs(Number(bounds![1])-1)).toBeLessThanOrEqual(.02);
- expect(Math.abs(Number(bounds![2])-2)).toBeLessThanOrEqual(.02);
  await page.locator('input[type=file]').nth(1).setInputFiles({name:'boundary.srt',mimeType:'text/plain',buffer:Buffer.from('1\n00:00:01,000 --> 00:00:02,000\nBoundary fixture\n')});
  await page.getByRole('button',{name:/Boundary fixture/}).click();
  await expect(page.getByText(/A 1\.00 · B 2\.00/)).toBeVisible();
@@ -93,4 +81,24 @@ test('A-B repeat stops at interior boundary with measured overshoot',async({page
  expect(measured.end).toBeCloseTo(2,1);
  expect(measured.max).toBeGreaterThanOrEqual(1.8);
  expect(measured.max).toBeLessThanOrEqual(2.15);
+});
+
+test('waveform interior drag without prior zoom',async({page})=>{
+ await load(page);
+ const canvas=page.locator('.wave-surface canvas');
+ const box=await canvas.boundingBox();if(!box)throw Error('missing canvas');
+ await canvas.scrollIntoViewIfNeeded();
+ const stable=await canvas.boundingBox();if(!stable)throw Error('missing visible canvas');
+ await page.mouse.move(stable.x+stable.width*.25,stable.y+30);
+ await page.mouse.down();await page.mouse.move(stable.x+stable.width*.5,stable.y+30,{steps:10});await page.mouse.up();
+ // Pointer coordinates are quantized to CSS pixels; verify the drag within 20 ms,
+ // then use exact subtitle timestamps to isolate repeat-clock accuracy.
+ const region=page.locator('.region-list button[aria-pressed=true]');
+ await expect(region).toBeVisible();
+ await expect.poll(async()=>{const s=await region.innerText();const m=s.match(/(\d+\.\d+)s\s*–\s*(\d+\.\d+)s/);return m?Math.max(Math.abs(Number(m[1])-1),Math.abs(Number(m[2])-2)):Infinity}).toBeLessThanOrEqual(.02);
+ const bounds=(await region.innerText()).match(/(\d+\.\d+)s\s*–\s*(\d+\.\d+)s/);
+ expect(bounds).not.toBeNull();
+ expect(Math.abs(Number(bounds![1])-1)).toBeLessThanOrEqual(.02);
+ expect(Math.abs(Number(bounds![2])-2)).toBeLessThanOrEqual(.02);
+
 });
