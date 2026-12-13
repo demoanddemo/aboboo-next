@@ -102,3 +102,29 @@ test('waveform interior drag without prior zoom',async({page})=>{
  expect(Math.abs(Number(bounds![2])-2)).toBeLessThanOrEqual(.02);
 
 });
+
+test('generated MP3 and MP4 playback',async({page})=>{
+ const {execFileSync}=await import('node:child_process');
+ const {mkdtempSync,writeFileSync,readFileSync,rmSync}=await import('node:fs');
+ const {tmpdir}=await import('node:os');
+ const {join}=await import('node:path');
+ const dir=mkdtempSync(join(tmpdir(),'aboboo-media-'));
+ try{
+  const source=join(dir,'tone.wav');writeFileSync(source,wav());
+  const mp3=join(dir,'tone.mp3'),mp4=join(dir,'tone.mp4');
+  execFileSync('ffmpeg',['-nostdin','-y','-i',source,'-c:a','libmp3lame',mp3],{stdio:'pipe'});
+  execFileSync('ffmpeg',['-nostdin','-y','-f','lavfi','-i','color=c=blue:s=160x120:r=25','-i',source,'-c:v','libx264','-pix_fmt','yuv420p','-c:a','aac','-shortest',mp4],{stdio:'pipe'});
+  for(const [file,mime] of [[mp3,'audio/mpeg'],[mp4,'video/mp4']]){
+   await page.goto('/');
+   await page.locator('input[type=file]').first().setInputFiles({name:file.endsWith('mp3')?'tone.mp3':'tone.mp4',mimeType:mime,buffer:readFileSync(file)});
+   const media=page.locator('video');
+   await expect.poll(()=>media.evaluate(v=>Number.isFinite(v.duration)&&v.duration>3.8&&v.duration<4.3)).toBe(true);
+   if(mime==='video/mp4')await expect.poll(()=>media.evaluate(v=>v.videoWidth)).toBe(160);
+   await page.locator('select').nth(1).selectOption('1');
+   await page.getByRole('button',{name:'播放 / 暂停',exact:true}).click();
+   await expect.poll(()=>media.evaluate(v=>v.currentTime)).toBeGreaterThan(.2);
+   await expect(page.getByText('已完成 1 次 · 已结束')).toBeVisible({timeout:10000});
+   await expect.poll(()=>media.evaluate(v=>v.paused)).toBe(true);
+  }
+ }finally{rmSync(dir,{recursive:true,force:true})}
+});
