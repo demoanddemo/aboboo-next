@@ -152,6 +152,7 @@ struct ActiveSession {
     custom_pause: Ms,
     wait_deadline: Option<(std::time::Instant, u64)>,
     saved_loops_before_region: Option<Loops>,
+    saved_mode_before_region: Option<RepeatMode>,
     output: Option<CpalOutput>,
 }
 
@@ -335,6 +336,7 @@ impl AppService {
             custom_pause: Ms(800),
             wait_deadline: None,
             saved_loops_before_region: None,
+            saved_mode_before_region: None,
             output,
         });
 
@@ -359,6 +361,9 @@ impl AppService {
         &mut self,
         mode: RepeatMode,
     ) -> Result<PlaybackSnapshot, AppServiceError> {
+        if let Some(session) = self.session.as_mut() {
+            session.saved_mode_before_region = None;
+        }
         self.apply_repeat_event(RepeatEvent::SetMode(mode))
     }
 
@@ -1327,13 +1332,17 @@ impl AppService {
             if session.saved_loops_before_region.is_none() {
                 session.saved_loops_before_region = Some(session.repeat_state.loops);
             }
+            if session.saved_mode_before_region.is_none() {
+                session.saved_mode_before_region = Some(session.repeat_state.mode);
+            }
             session.repeat_state.loops = Loops::Forever;
+            session.repeat_state.mode = RepeatMode::TwoKey;
         }
         let min_end = Ms(to.0.max(from.0 + 120));
         self.apply_repeat_event(RepeatEvent::DragSelect { from, to: min_end })
     }
 
-    /// Clears any active A-B region, restores previous loop count, and pauses playback.
+    /// Clears any active A-B region, restores previous loop count and mode, and pauses playback.
     ///
     /// # Errors
     ///
@@ -1346,6 +1355,9 @@ impl AppService {
                 .ok_or(AppServiceError::NoActiveSession)?;
             if let Some(prev_loops) = session.saved_loops_before_region.take() {
                 session.repeat_state.loops = prev_loops;
+            }
+            if let Some(prev_mode) = session.saved_mode_before_region.take() {
+                session.repeat_state.mode = prev_mode;
             }
             session.repeat_state.region = None;
             session.wait_deadline = None;
@@ -2522,6 +2534,8 @@ mod tests {
         let mut svc = AppService::new_in_memory(&data_dir)?;
         svc.open_media(&wav, true)?;
         let snap1 = svc.play_region(Ms(200), Ms(500))?;
+        assert_eq!(snap1.pos_ms, 200);
+        assert_eq!(snap1.repeat_mode, RepeatMode::TwoKey);
         assert_eq!(
             svc.session.as_ref().map(|s| s.repeat_state.loops),
             Some(Loops::Forever)
@@ -2535,6 +2549,7 @@ mod tests {
             .repeat_state
             .active_token;
         let snap2 = svc.apply_repeat_event(RepeatEvent::RangeFinished { token })?;
+        assert_eq!(snap2.pos_ms, 200);
         assert_eq!(snap2.phase, el_repeat::Phase::Playing);
         assert_eq!(
             svc.session
@@ -2544,7 +2559,8 @@ mod tests {
             Some((Ms(200), Ms(500)))
         );
 
-        let _snap3 = svc.clear_region()?;
+        let snap3 = svc.clear_region()?;
+        assert_eq!(snap3.repeat_mode, RepeatMode::Marked);
         assert_eq!(
             svc.session.as_ref().map(|s| s.repeat_state.loops),
             Some(Loops::Count(1))
