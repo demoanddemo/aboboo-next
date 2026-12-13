@@ -442,10 +442,10 @@ export function App() {
             void runRepeatAction("transport.toggle");
           }}
           onPrevSegment={() => {
-            void runRepeatAction("nav.prevSegment");
+            void runRepeatAction("segment.prev");
           }}
           onNextSegment={() => {
-            void runRepeatAction("nav.nextSegment");
+            void runRepeatAction("segment.next");
           }}
           onContinuousMode={() => {
             void commands.setRepeatMode("continuous").then(applyPlayback);
@@ -490,7 +490,9 @@ export function App() {
       {activeTab === "library" && (
         <LibraryPanel
           onOpenFromPlaylist={(path) => {
-            void openPath(path);
+            void openPath(path).then(() => {
+              setActiveTab("listen");
+            });
           }}
         />
       )}

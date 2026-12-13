@@ -1,4 +1,4 @@
-import { type RefObject, useEffect, useState } from "react";
+import { type RefObject, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   commands,
@@ -96,6 +96,16 @@ export function SpeakingPanel({
 
   const selectedWord =
     selectedWordIdx !== null ? (words[selectedWordIdx] ?? null) : null;
+  const hasWordRegionRef = useRef(false);
+  hasWordRegionRef.current = selectedWord !== null;
+
+  useEffect(() => {
+    return () => {
+      if (hasWordRegionRef.current) {
+        void commands.clearRegion();
+      }
+    };
+  }, []);
 
   useEffect(() => {
     setSelectedWordIdx(null);
