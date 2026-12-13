@@ -270,9 +270,15 @@ export function App() {
 
   useEffect(() => {
     if (workspace === null) return;
+    let inFlight = false;
+    let cancelled = false;
     const timer = window.setInterval(() => {
-      void commands.pollPlayback().then((snap) => {
-        if (snap !== null) {
+      if (inFlight || cancelled) return;
+      inFlight = true;
+      void commands
+        .pollPlayback()
+        .then((snap) => {
+          if (cancelled || snap === null) return;
           playheadMsRef.current = snap.posMs ?? 0;
           setPlayback((prev) => {
             if (
@@ -286,10 +292,13 @@ export function App() {
             }
             return snap;
           });
-        }
-      });
-    }, 33);
+        })
+        .finally(() => {
+          inFlight = false;
+        });
+    }, 50);
     return () => {
+      cancelled = true;
       window.clearInterval(timer);
     };
   }, [workspace]);

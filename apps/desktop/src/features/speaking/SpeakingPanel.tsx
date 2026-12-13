@@ -1,4 +1,4 @@
-import { type RefObject, useEffect, useRef, useState } from "react";
+import { type RefObject, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   commands,
@@ -82,23 +82,32 @@ export function SpeakingPanel({
 }: SpeakingPanelProps) {
   const { t } = useTranslation();
   const [recording, setRecording] = useState(false);
+  const [scoring, setScoring] = useState(false);
   const [shadowing, setShadowing] = useState(false);
-  const [level, setLevel] = useState(0);
   const [score, setScore] = useState<SpeakingScoreViewDto | null>(null);
   const [refWave, setRefWave] = useState<(number | null)[]>([]);
-  const [liveWave, setLiveWave] = useState<number[]>([]);
   const [words, setWords] = useState<WordTimingViewDto[]>([]);
   const [selectedWordIdx, setSelectedWordIdx] = useState<number | null>(null);
   const [pimsleurActive, setPimsleurActive] = useState(false);
   const [waveOverlay, setWaveOverlay] = useState(false);
   const [showScoreDetails, setShowScoreDetails] = useState(false);
-  const [playCursorPct, setPlayCursorPct] = useState<number | null>(null);
   const [errMsg, setErrMsg] = useState<string | null>(null);
+
+  const playCursorLineRef = useRef<SVGLineElement | null>(null);
+  const liveWavePathRef = useRef<SVGPathElement | null>(null);
+  const liveCursorLineRef = useRef<SVGLineElement | null>(null);
+  const levelBarRef = useRef<HTMLDivElement | null>(null);
+  const liveWaveBufRef = useRef<number[]>([]);
 
   const selectedWord =
     selectedWordIdx !== null ? (words[selectedWordIdx] ?? null) : null;
   const hasWordRegionRef = useRef(false);
   hasWordRegionRef.current = selectedWord !== null;
+  const activeSegmentId = activeSegment?.id ?? null;
+  const activeSegmentStartMs = activeSegment?.startMs ?? 0;
+  const activeSegmentEndMs = activeSegment?.endMs ?? 0;
+  const selectedWordStartMs = selectedWord?.startMs ?? null;
+  const selectedWordEndMs = selectedWord?.endMs ?? null;
 
   useEffect(() => {
     return () => {
@@ -111,13 +120,13 @@ export function SpeakingPanel({
   useEffect(() => {
     setSelectedWordIdx(null);
     setScore(null);
-    if (activeSegment === null) {
+    if (activeSegmentId === null) {
       setWords([]);
       return;
     }
     let cancelled = false;
     void commands
-      .getSegmentWords(activeSegment.id)
+      .getSegmentWords(activeSegmentId)
       .then((list) => {
         if (!cancelled) setWords(list);
       })
@@ -127,20 +136,16 @@ export function SpeakingPanel({
     return () => {
       cancelled = true;
     };
-  }, [activeSegment]);
+  }, [activeSegmentId]);
 
   useEffect(() => {
-    if (activeSegment === null) {
+    if (activeSegmentId === null) {
       setRefWave([]);
       return;
     }
     let cancelled = false;
     void commands
-      .getReferenceWaveform(
-        activeSegment.id,
-        selectedWord?.startMs ?? null,
-        selectedWord?.endMs ?? null,
-      )
+      .getReferenceWaveform(activeSegmentId, selectedWordStartMs, selectedWordEndMs)
       .then((wave) => {
         if (!cancelled) setRefWave(wave);
       })
@@ -150,54 +155,102 @@ export function SpeakingPanel({
     return () => {
       cancelled = true;
     };
-  }, [activeSegment, selectedWord]);
+  }, [activeSegmentId, selectedWordStartMs, selectedWordEndMs]);
 
   useEffect(() => {
     if (!recording) return;
+    let inFlight = false;
+    let cancelled = false;
+    const targetMs =
+      selectedWordStartMs !== null && selectedWordEndMs !== null
+        ? selectedWordEndMs - selectedWordStartMs
+        : activeSegmentEndMs - activeSegmentStartMs;
+
     const timer = window.setInterval(() => {
-      void commands.pollRecordingLevel().then((v) => {
-        const amp = v ?? 0;
-        setLevel(amp);
-        setLiveWave((prev) => {
-          const next = [...prev, Math.min(1, amp * 3.5)];
-          return next.length > 400 ? next.slice(next.length - 400) : next;
+      if (inFlight || cancelled) return;
+      inFlight = true;
+      void commands
+        .pollRecordingLevel()
+        .then((v) => {
+          if (cancelled) return;
+          const amp = v ?? 0;
+          if (levelBarRef.current !== null) {
+            levelBarRef.current.style.width = `${String(Math.min(100, Math.round(amp * 300)))}%`;
+          }
+          const buf = liveWaveBufRef.current;
+          buf.push(Math.min(1, amp * 3.5));
+          if (buf.length > 400) {
+            buf.splice(0, buf.length - 400);
+          }
+          const totalSlots = Math.max(20, Math.round(targetMs / 50), buf.length);
+          const step = 600 / totalSlots;
+          const yBase = waveOverlay ? 50 : 75;
+          const maxH = waveOverlay ? 42 : 22;
+          let d = "";
+          for (let idx = 0; idx < buf.length; idx += 1) {
+            const h = Math.max(0.03, Math.min(1, buf[idx] ?? 0)) * maxH;
+            const x = idx * step + step * 0.5;
+            d += `M${x.toFixed(1)},${(yBase - h).toFixed(1)} L${x.toFixed(1)},${(yBase + h).toFixed(1)} `;
+          }
+          if (liveWavePathRef.current !== null) {
+            liveWavePathRef.current.setAttribute("d", d.trim());
+          }
+          if (liveCursorLineRef.current !== null) {
+            const cx = Math.min(600, buf.length * step);
+            liveCursorLineRef.current.setAttribute("x1", cx.toFixed(1));
+            liveCursorLineRef.current.setAttribute("x2", cx.toFixed(1));
+          }
+        })
+        .finally(() => {
+          inFlight = false;
         });
-      });
-    }, 50);
+    }, 60);
     return () => {
+      cancelled = true;
       window.clearInterval(timer);
     };
-  }, [recording]);
+  }, [
+    recording,
+    waveOverlay,
+    activeSegmentStartMs,
+    activeSegmentEndMs,
+    selectedWordStartMs,
+    selectedWordEndMs,
+  ]);
 
   useEffect(() => {
-    if (!pimsleurActive || activeSegment === null) return;
-    const segDur = Math.max(
-      1200,
-      (activeSegment.endMs ?? 0) - (activeSegment.startMs ?? 0),
-    );
+    if (!pimsleurActive || activeSegmentId === null) return;
+    const segDur = Math.max(1200, activeSegmentEndMs - activeSegmentStartMs);
     const timer = window.setInterval(() => {
       void commands.dispatchRepeatAction("segment.next");
     }, (segDur * 2) / Math.max(0.3, playbackRate) + 1000);
     return () => {
       window.clearInterval(timer);
     };
-  }, [pimsleurActive, activeSegment, playbackRate]);
+  }, [pimsleurActive, activeSegmentId, activeSegmentStartMs, activeSegmentEndMs, playbackRate]);
 
   useEffect(() => {
-    if (!isPlaying || activeSegment === null) {
-      setPlayCursorPct(null);
+    const line = playCursorLineRef.current;
+    if (!isPlaying || activeSegmentId === null) {
+      if (line !== null) line.style.display = "none";
       return;
     }
-    const targetStart = selectedWord?.startMs ?? activeSegment.startMs ?? 0;
-    const targetEnd = selectedWord?.endMs ?? activeSegment.endMs ?? 0;
+    const targetStart = selectedWordStartMs ?? activeSegmentStartMs;
+    const targetEnd = selectedWordEndMs ?? activeSegmentEndMs;
     const span = Math.max(1, targetEnd - targetStart);
     let raf = 0;
     const tick = (): void => {
-      const pos = playheadMsRef.current;
-      if (pos >= targetStart && pos <= targetEnd) {
-        setPlayCursorPct((pos - targetStart) / span);
-      } else {
-        setPlayCursorPct(null);
+      const el = playCursorLineRef.current;
+      if (el !== null) {
+        const pos = playheadMsRef.current;
+        if (pos >= targetStart && pos <= targetEnd) {
+          const x = (((pos - targetStart) / span) * 600).toFixed(1);
+          el.style.display = "";
+          el.setAttribute("x1", x);
+          el.setAttribute("x2", x);
+        } else {
+          el.style.display = "none";
+        }
       }
       raf = window.requestAnimationFrame(tick);
     };
@@ -205,7 +258,39 @@ export function SpeakingPanel({
     return () => {
       window.cancelAnimationFrame(raf);
     };
-  }, [isPlaying, activeSegment, selectedWord, playheadMsRef]);
+  }, [
+    isPlaying,
+    activeSegmentId,
+    activeSegmentStartMs,
+    activeSegmentEndMs,
+    selectedWordStartMs,
+    selectedWordEndMs,
+    playheadMsRef,
+  ]);
+
+  const refWaveData = score?.refWave ?? refWave;
+  const refWavePath = useMemo(
+    () => buildWaveBars(refWaveData, 600, waveOverlay ? 50 : 25, waveOverlay ? 42 : 22),
+    [refWaveData, waveOverlay],
+  );
+  const userWaveData = score?.userWave ?? null;
+  const userWavePath = useMemo(
+    () =>
+      userWaveData !== null
+        ? buildWaveBars(userWaveData, 600, waveOverlay ? 50 : 75, waveOverlay ? 42 : 22)
+        : "",
+    [userWaveData, waveOverlay],
+  );
+  const refF0Data = score?.refF0 ?? null;
+  const userF0Data = score?.userF0 ?? null;
+  const refF0Path = useMemo(
+    () => (refF0Data !== null ? buildF0Path(refF0Data, 600, 120) : ""),
+    [refF0Data],
+  );
+  const userF0Path = useMemo(
+    () => (userF0Data !== null ? buildF0Path(userF0Data, 600, 120) : ""),
+    [userF0Data],
+  );
 
   if (activeSegment === null) {
     return (
@@ -216,9 +301,13 @@ export function SpeakingPanel({
   }
 
   const handleStart = (withShadowing: boolean): void => {
+    if (scoring) return;
     setErrMsg(null);
     setScore(null);
-    setLiveWave([]);
+    setPimsleurActive(false);
+    liveWaveBufRef.current = [];
+    if (liveWavePathRef.current !== null) liveWavePathRef.current.setAttribute("d", "");
+    if (levelBarRef.current !== null) levelBarRef.current.style.width = "0%";
     setShadowing(withShadowing);
     void commands
       .startRecording()
@@ -263,7 +352,7 @@ export function SpeakingPanel({
   const handleStopAndScore = (): void => {
     setRecording(false);
     setShadowing(false);
-    setLevel(0);
+    setScoring(true);
     if (isPlaying) {
       onTogglePlay();
     }
@@ -276,6 +365,9 @@ export function SpeakingPanel({
       .then(setScore)
       .catch((err: unknown) => {
         setErrMsg(err instanceof Error ? err.message : String(err));
+      })
+      .finally(() => {
+        setScoring(false);
       });
   };
 
@@ -347,19 +439,21 @@ export function SpeakingPanel({
             <>
               <button
                 type="button"
+                disabled={scoring}
                 onClick={() => {
                   handleStart(true);
                 }}
-                className="rounded bg-sky-600 px-3 py-1 text-xs font-medium text-white hover:bg-sky-500"
+                className="rounded bg-sky-600 px-3 py-1 text-xs font-medium text-white hover:bg-sky-500 disabled:opacity-50"
               >
-                {t("speaking.shadowStart")}
+                {scoring ? "评分中..." : t("speaking.shadowStart")}
               </button>
               <button
                 type="button"
+                disabled={scoring}
                 onClick={() => {
                   handleStart(false);
                 }}
-                className="rounded bg-rose-600 px-3 py-1 text-xs font-medium text-white hover:bg-rose-500"
+                className="rounded bg-rose-600 px-3 py-1 text-xs font-medium text-white hover:bg-rose-500 disabled:opacity-50"
               >
                 {t("speaking.startRecord")}
               </button>
@@ -404,13 +498,14 @@ export function SpeakingPanel({
               <button
                 key={`${w.word}-${String(idx)}`}
                 type="button"
+                disabled={recording || scoring}
                 onClick={() => {
                   setSelectedWordIdx(idx);
                   void commands.playRegion(w.startMs, w.endMs).catch((err: unknown) => {
                     setErrMsg(err instanceof Error ? err.message : String(err));
                   });
                 }}
-                className={`rounded px-2.5 py-1 text-xs font-medium transition ${
+                className={`rounded px-2.5 py-1 text-xs font-medium transition disabled:opacity-50 ${
                   selectedWordIdx === idx
                     ? "bg-amber-500 text-zinc-950"
                     : "border border-zinc-700 bg-zinc-900 text-zinc-200 hover:border-sky-500 hover:text-sky-300"
@@ -443,72 +538,46 @@ export function SpeakingPanel({
         <svg viewBox="0 0 600 100" className="h-28 w-full rounded bg-zinc-900/90">
           <line x1="0" y1="50" x2="600" y2="50" stroke="#3f3f46" strokeWidth="1" />
           <path
-            d={buildWaveBars(
-              score?.refWave ?? refWave,
-              600,
-              waveOverlay ? 50 : 25,
-              waveOverlay ? 42 : 22,
-            )}
+            d={refWavePath}
             stroke="#38bdf8"
             strokeOpacity={waveOverlay ? 0.7 : 1}
             strokeWidth="2.5"
             strokeLinecap="round"
           />
-          {playCursorPct !== null && (
-            <line
-              x1={playCursorPct * 600}
-              y1="0"
-              x2={playCursorPct * 600}
-              y2={waveOverlay ? "100" : "50"}
-              stroke="#f59e0b"
-              strokeWidth="1.5"
-            />
+          <line
+            ref={playCursorLineRef}
+            x1="0"
+            y1="0"
+            x2="0"
+            y2={waveOverlay ? "100" : "50"}
+            stroke="#f59e0b"
+            strokeWidth="1.5"
+            style={{ display: "none" }}
+          />
+          {recording && (
+            <>
+              <path
+                ref={liveWavePathRef}
+                d=""
+                stroke="#34d399"
+                strokeOpacity={waveOverlay ? 0.75 : 1}
+                strokeWidth="2.5"
+                strokeLinecap="round"
+              />
+              <line
+                ref={liveCursorLineRef}
+                x1="0"
+                y1="0"
+                x2="0"
+                y2="100"
+                stroke="#f43f5e"
+                strokeWidth="1.5"
+              />
+            </>
           )}
-          {recording && (() => {
-            const targetMs =
-              selectedWord !== null
-                ? (selectedWord.endMs ?? 0) - (selectedWord.startMs ?? 0)
-                : (activeSegment.endMs ?? 0) - (activeSegment.startMs ?? 0);
-            const totalSlots = Math.max(20, Math.round(targetMs / 50), liveWave.length);
-            const step = 600 / totalSlots;
-            const yBase = waveOverlay ? 50 : 75;
-            const maxH = waveOverlay ? 42 : 22;
-            const livePath = liveWave
-              .map((amp, idx) => {
-                const h = Math.max(0.03, Math.min(1, amp)) * maxH;
-                const x = idx * step + step * 0.5;
-                return `M${x.toFixed(1)},${(yBase - h).toFixed(1)} L${x.toFixed(1)},${(yBase + h).toFixed(1)}`;
-              })
-              .join(" ");
-            const cursorX = Math.min(600, liveWave.length * step);
-            return (
-              <>
-                <path
-                  d={livePath}
-                  stroke="#34d399"
-                  strokeOpacity={waveOverlay ? 0.75 : 1}
-                  strokeWidth="2.5"
-                  strokeLinecap="round"
-                />
-                <line
-                  x1={cursorX}
-                  y1="0"
-                  x2={cursorX}
-                  y2="100"
-                  stroke="#f43f5e"
-                  strokeWidth="1.5"
-                />
-              </>
-            );
-          })()}
           {!recording && score !== null && (
             <path
-              d={buildWaveBars(
-                score.userWave,
-                600,
-                waveOverlay ? 50 : 75,
-                waveOverlay ? 42 : 22,
-              )}
+              d={userWavePath}
               stroke="#34d399"
               strokeOpacity={waveOverlay ? 0.75 : 1}
               strokeWidth="2.5"
@@ -534,8 +603,9 @@ export function SpeakingPanel({
             <span>{t("speaking.micLevel")}</span>
             <div className="h-2 flex-1 overflow-hidden rounded bg-zinc-800">
               <div
-                className="h-full bg-emerald-500 transition-all"
-                style={{ width: `${String(Math.min(100, Math.round(level * 300)))}%` }}
+                ref={levelBarRef}
+                className="h-full bg-emerald-500 transition-[width] duration-75"
+                style={{ width: "0%" }}
               />
             </div>
           </div>
@@ -567,13 +637,13 @@ export function SpeakingPanel({
             </div>
             <svg viewBox="0 0 600 120" className="h-32 w-full rounded bg-zinc-900/90">
               <path
-                d={buildF0Path(score.refF0, 600, 120)}
+                d={refF0Path}
                 fill="none"
                 stroke="#38bdf8"
                 strokeWidth="2"
               />
               <path
-                d={buildF0Path(score.userF0, 600, 120)}
+                d={userF0Path}
                 fill="none"
                 stroke="#34d399"
                 strokeWidth="2"
