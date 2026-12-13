@@ -1,0 +1,3 @@
+# Dictation v1
+
+Practice view hides subtitle text and edit form; select previous/next or repeat selected cue. Full sentence dictation and deterministic word cloze, three difficulty levels. Unicode normalization, case/punctuation insensitive, token edit distance with correct/missing/extra/replace results. Han characters tokenized individually; no advanced segmentation or pronunciation assessment. Up to 500 words per comparison. Up to 200 attempts saved locally, latest 30 displayed, explicit clear. No network. Text reference shown after checking; video itself may contain burned-in subtitles. 13 logic cases executed before commit; build and actual UI pending. Per-word audio seeking, adaptive blanks and spaced review not yet implemented.
