@@ -1,0 +1,48 @@
+export interface WaveformSegment {
+  id: string;
+  startMs: number;
+  endMs: number;
+  selected: boolean;
+  highlighted?: boolean;
+}
+
+export interface WaveformRegion {
+  fromMs: number;
+  toMs: number;
+}
+
+export interface SegmentClickEvent {
+  segmentId: string | null;
+  atMs: number;
+  button: "left" | "right";
+  highlighted: boolean;
+}
+
+export interface BoundaryDragEvent {
+  segmentId: string;
+  edge: "start" | "end";
+  toMs: number;
+  phase: "move" | "commit";
+}
+
+export interface RegionDragEvent {
+  fromMs: number;
+  toMs: number;
+}
+
+export interface WaveformProps {
+  mediaHash: string;
+  sampleRate: number;
+  durationMs: number;
+  viewStartMs: number;
+  viewEndMs: number;
+  segments: readonly WaveformSegment[];
+  activeRegion?: WaveformRegion | null;
+  playheadMsRef: { readonly current: number };
+  isPlaying?: boolean;
+  playbackRate?: number;
+  onSegmentClick?: (event: SegmentClickEvent) => void;
+  onSplitRequest?: (atMs: number) => void;
+  onBoundaryDrag?: (event: BoundaryDragEvent) => void;
+  onRegionDrag?: (event: RegionDragEvent) => void;
+}

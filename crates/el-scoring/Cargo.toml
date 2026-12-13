@@ -1,0 +1,12 @@
+﻿[package]
+name = "el-scoring"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+el-dsp = { path = "../el-dsp" }
+serde = { version = "1", features = ["derive"] }
+
+[lints]
+workspace = true

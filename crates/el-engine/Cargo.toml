@@ -1,0 +1,20 @@
+﻿[package]
+name = "el-engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+cpal = "0.15"
+memmap2 = "0.9"
+rtrb = "0.3"
+sha2 = "0.10"
+symphonia = { version = "0.5", features = ["mp3", "wav", "flac", "aac", "ogg", "pcm", "isomp4"] }
+thiserror = "2"
+
+[dev-dependencies]
+hound = "3.5"
+tempfile = "3"
+
+[lints]
+workspace = true

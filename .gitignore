@@ -1,5 +1,10 @@
 node_modules/
 dist/
+target/
+*.pdb
+__pycache__/
+*.pyc
 .env
 .env.*
 *.log
+fixtures/synthetic/

@@ -1,0 +1,1448 @@
+//! Tauri 2 shell for `EchoLoop`: commands, events, and `AppState` wiring.
+
+#![allow(clippy::needless_pass_by_value)]
+
+use el_app::m3::{
+    add_playlist_item, list_bookmarks, list_playlist_items, toggle_bookmark as m3_toggle_bookmark,
+    PlaylistKind,
+};
+use el_app::m5::{
+    add_hard_sentence, get_study_stats as m5_get_study_stats,
+    list_hard_sentences as m5_list_hard_sentences, list_vocab as m5_list_vocab,
+    log_study_and_checkin, upsert_vocab, HardSentenceSource,
+};
+use el_app::{AppService, AppServiceError, PlaybackSnapshot, SegmentDto, WorkspaceSnapshot};
+use el_dictation::{
+    align, check_sentence_order as dict_check_sentence_order,
+    scramble_tokens as dict_scramble_tokens, ScoringPolicy, TokenStatus, WrongKind,
+};
+use el_dsp::SegmentationParams;
+use el_model::Ms;
+use el_repeat::{Action, Button, Phase, RepeatMode};
+use serde::{Deserialize, Serialize};
+use specta::Type;
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+use tauri::{Emitter, Manager, State};
+use tauri_specta::{collect_commands, Builder};
+
+/// Application error payload across IPC (`ARCHITECTURE §7`).
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AppError {
+    /// Stable machine-readable error code.
+    pub code: String,
+    /// Frontend i18n message key.
+    pub message_key: String,
+    /// Optional diagnostic detail.
+    pub detail: Option<String>,
+}
+
+impl From<AppServiceError> for AppError {
+    fn from(err: AppServiceError) -> Self {
+        Self {
+            code: "APP_ERROR".to_string(),
+            message_key: "errors.generic".to_string(),
+            detail: Some(err.to_string()),
+        }
+    }
+}
+
+/// Basic runtime health check response.
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct HealthStatus {
+    /// Application version string.
+    pub version: String,
+    /// Active IPC protocol marker.
+    pub ready: bool,
+}
+
+/// Segment DTO exported to TypeScript.
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SegmentViewDto {
+    /// Segment ID.
+    pub id: String,
+    /// Start timestamp in milliseconds.
+    pub start_ms: f64,
+    /// End timestamp in milliseconds.
+    pub end_ms: f64,
+    /// Original text.
+    pub text: String,
+    /// Translation text.
+    pub translation: String,
+    /// Whether segment is enabled in `Marked` mode.
+    pub selected: bool,
+}
+
+/// Workspace DTO returned by `open_media`.
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceViewDto {
+    /// Quick hash for `el://peaks/<quickHash>/<level>`.
+    pub quick_hash: String,
+    /// Media title.
+    pub title: String,
+    /// Sample rate in Hz.
+    pub sample_rate: u32,
+    /// Total media duration in milliseconds.
+    pub duration_ms: f64,
+    /// Loaded segments.
+    pub segments: Vec<SegmentViewDto>,
+    /// Active repeat mode (`"marked" | "oneKey" | "twoKey" | "continuous"`).
+    pub repeat_mode: String,
+    /// Currently selected segment ID.
+    pub current_segment_id: Option<String>,
+    /// Current playback rate.
+    pub rate: f32,
+    /// Current volume.
+    pub volume: f32,
+}
+
+/// Active A-B region DTO.
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct RegionDto {
+    /// Inclusive start timestamp in milliseconds.
+    pub from_ms: f64,
+    /// Exclusive end timestamp in milliseconds.
+    pub to_ms: f64,
+}
+
+/// Live playback state DTO.
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct PlaybackViewDto {
+    /// Playhead position in milliseconds.
+    pub pos_ms: f64,
+    /// Whether audio is currently playing.
+    pub is_playing: bool,
+    /// Scheduler phase.
+    pub phase: String,
+    /// Active repeat mode.
+    pub repeat_mode: String,
+    /// Current segment ID.
+    pub current_segment_id: Option<String>,
+    /// Active A-B region.
+    pub region: Option<RegionDto>,
+    /// Zero-based pass index.
+    pub pass_index: u32,
+    /// Zero-based loop index.
+    pub loop_index: u16,
+    /// Current rate.
+    pub rate: f32,
+    /// Current volume.
+    pub volume: f32,
+}
+
+/// Dictation token diff item DTO.
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct DictationTokenDto {
+    /// Reference token text.
+    pub reference: String,
+    /// `"correct" | "missing" | "spelling" | "wrongWord"`.
+    pub status: String,
+    /// User-typed token if mismatched.
+    pub typed: Option<String>,
+}
+
+/// Sentence dictation alignment result DTO.
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct DictationCheckDto {
+    /// Integer score `0..=100`.
+    pub score: u8,
+    /// Total scored reference tokens.
+    pub n: u32,
+    /// Correct count.
+    pub c: u32,
+    /// Substituted count.
+    pub s: u32,
+    /// Missing count.
+    pub d: u32,
+    /// Extra count.
+    pub i: u32,
+    /// Per-reference-token diff items.
+    pub items: Vec<DictationTokenDto>,
+    /// Extra typed tokens.
+    pub extras: Vec<String>,
+}
+
+/// Bookmark DTO (`0..=9`).
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct BookmarkViewDto {
+    /// Slot `0..=9`.
+    pub slot: u8,
+    /// Start timestamp in milliseconds.
+    pub from_ms: f64,
+    /// Optional end timestamp in milliseconds.
+    pub to_ms: Option<f64>,
+}
+
+/// Playlist entry DTO.
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct PlaylistItemViewDto {
+    /// Entry ID.
+    pub id: String,
+    /// Entry kind.
+    pub kind: String,
+    /// File path.
+    pub path: String,
+}
+
+/// Vocabulary entry DTO.
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct VocabViewDto {
+    /// Entry ID.
+    pub id: String,
+    /// Surface word.
+    pub word: String,
+    /// Lemma.
+    pub lemma: String,
+    /// Mastery level `1..=5`.
+    pub level: u8,
+    /// Context JSON/note.
+    pub context_json: String,
+}
+
+/// Hard sentence DTO.
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct HardSentenceViewDto {
+    /// Entry ID.
+    pub id: String,
+    /// Segment ID.
+    pub segment_id: String,
+    /// Snapshot text.
+    pub snapshot_text: String,
+}
+
+/// Study statistics DTO.
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct StudyStatsViewDto {
+    /// Total active study time in milliseconds.
+    pub total_active_ms: f64,
+    /// Number of checked-in days.
+    pub checkin_days: u32,
+    /// Whether today is checked in.
+    pub checked_in_today: bool,
+}
+
+/// Speaking prosody score DTO (`T-602`, `T-603`).
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SpeakingScoreViewDto {
+    /// Recording ID.
+    pub recording_id: String,
+    /// Saved WAV path.
+    pub recording_path: String,
+    /// Overall score (`0..=100`).
+    pub overall: f32,
+    /// Intonation score.
+    pub intonation: f32,
+    /// Fluency score.
+    pub fluency: f32,
+    /// Volume score.
+    pub volume: f32,
+    /// Completeness score.
+    pub completeness: f32,
+    /// Reference F0 contour (`null` = unvoiced).
+    pub ref_f0: Vec<Option<f32>>,
+    /// User F0 contour (`null` = unvoiced).
+    pub user_f0: Vec<Option<f32>>,
+    /// Downsampled reference amplitude envelope (`0..=1`).
+    pub ref_wave: Vec<f32>,
+    /// Downsampled user recording amplitude envelope (`0..=1`).
+    pub user_wave: Vec<f32>,
+}
+
+/// Dictionary entry DTO (`T-501`, `T-502`).
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct DictEntryDto {
+    /// Headword.
+    pub word: String,
+    /// IPA phonetic transcription.
+    pub phonetic_ipa: String,
+    /// English definition.
+    pub definition_en: String,
+    /// Chinese translation.
+    pub translation_zh: String,
+    /// Part of speech.
+    pub pos: String,
+    /// Frequency rank.
+    pub frq_rank: Option<u32>,
+    /// Oxford 3000/5000 flag.
+    pub oxford: bool,
+}
+
+/// Export / merge summary DTO (`T-704`, `T-705`).
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportSummaryDto {
+    /// Number of exported segments or merged files.
+    pub segment_count: u32,
+    /// Total output duration in milliseconds.
+    pub total_duration_ms: f64,
+    /// Output WAV file path.
+    pub out_wav: String,
+    /// Optional synced `.lrc` file path.
+    pub out_lrc: Option<String>,
+}
+
+/// Word timing DTO for word-level repeat & shadowing drills.
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct WordTimingViewDto {
+    /// Word text.
+    pub word: String,
+    /// Word start timestamp in milliseconds.
+    pub start_ms: f64,
+    /// Word end timestamp in milliseconds.
+    pub end_ms: f64,
+}
+
+struct ManagedApp(Arc<Mutex<AppService>>);
+
+fn lock_app<'a>(
+    state: &'a State<'_, ManagedApp>,
+) -> Result<std::sync::MutexGuard<'a, AppService>, AppError> {
+    state.0.lock().map_err(|_| AppError {
+        code: "STATE_POISONED".to_string(),
+        message_key: "errors.statePoisoned".to_string(),
+        detail: None,
+    })
+}
+
+#[tauri::command]
+fn app_health() -> HealthStatus {
+    HealthStatus {
+        version: env!("CARGO_PKG_VERSION").to_string(),
+        ready: true,
+    }
+}
+
+#[tauri::command]
+async fn open_media(
+    state: State<'_, ManagedApp>,
+    path: String,
+) -> Result<WorkspaceViewDto, AppError> {
+    let app = Arc::clone(&state.0);
+    let ws = tauri::async_runtime::spawn_blocking(move || {
+        let mut svc = app.lock().map_err(|_| AppError {
+            code: "STATE_POISONED".to_string(),
+            message_key: "errors.statePoisoned".to_string(),
+            detail: None,
+        })?;
+        svc.open_media(Path::new(&path), false)
+            .map_err(AppError::from)
+    })
+    .await
+    .map_err(|e| AppError {
+        code: "JOIN_ERROR".to_string(),
+        message_key: "errors.generic".to_string(),
+        detail: Some(e.to_string()),
+    })??;
+    Ok(workspace_to_dto(ws))
+}
+
+#[tauri::command]
+fn dispatch_repeat_action(
+    state: State<'_, ManagedApp>,
+    action: String,
+) -> Result<PlaybackViewDto, AppError> {
+    let parsed = match action.as_str() {
+        "repeat.key1" => Action::RepeatKey1,
+        "repeat.key2" => Action::RepeatKey2,
+        "segment.prev" => Action::SegmentPrev,
+        "segment.next" => Action::SegmentNext,
+        "seek.regionStart" => Action::SeekRegionStart,
+        "transport.toggle" => Action::TransportToggle,
+        _ => {
+            return Err(AppError {
+                code: "UNKNOWN_ACTION".to_string(),
+                message_key: "errors.unknownAction".to_string(),
+                detail: Some(action),
+            });
+        }
+    };
+    let mut svc = lock_app(&state)?;
+    let snap = svc.dispatch_action(parsed)?;
+    Ok(playback_to_dto(snap))
+}
+
+#[tauri::command]
+fn click_waveform(
+    state: State<'_, ManagedApp>,
+    at_ms: f64,
+    button: String,
+    highlighted: bool,
+    segment_index: Option<u32>,
+) -> Result<PlaybackViewDto, AppError> {
+    let btn = if button == "right" {
+        Button::Right
+    } else {
+        Button::Left
+    };
+    let mut svc = lock_app(&state)?;
+    #[allow(clippy::cast_possible_truncation)]
+    let snap = svc.click_waveform(
+        at_ms.round() as i64,
+        btn,
+        highlighted,
+        segment_index.and_then(|i| usize::try_from(i).ok()),
+    )?;
+    Ok(playback_to_dto(snap))
+}
+
+#[tauri::command]
+fn set_playback_rate(state: State<'_, ManagedApp>, rate: f32) -> Result<f32, AppError> {
+    let mut svc = lock_app(&state)?;
+    Ok(svc.set_rate(rate)?)
+}
+
+#[tauri::command]
+fn set_playback_volume(state: State<'_, ManagedApp>, volume: f32) -> Result<f32, AppError> {
+    let mut svc = lock_app(&state)?;
+    Ok(svc.set_volume(volume)?)
+}
+
+#[tauri::command]
+fn set_repeat_mode(
+    state: State<'_, ManagedApp>,
+    mode: String,
+) -> Result<PlaybackViewDto, AppError> {
+    let parsed = match mode.as_str() {
+        "oneKey" => RepeatMode::OneKey,
+        "twoKey" => RepeatMode::TwoKey,
+        "continuous" => RepeatMode::Continuous,
+        _ => RepeatMode::Marked,
+    };
+    let mut svc = lock_app(&state)?;
+    let snap = svc.set_repeat_mode(parsed)?;
+    Ok(playback_to_dto(snap))
+}
+
+#[tauri::command]
+fn poll_playback(state: State<'_, ManagedApp>) -> Result<Option<PlaybackViewDto>, AppError> {
+    let mut svc = lock_app(&state)?;
+    Ok(svc.poll_playback().map(playback_to_dto))
+}
+
+#[tauri::command]
+fn split_segment_at(
+    state: State<'_, ManagedApp>,
+    at_ms: f64,
+) -> Result<Vec<SegmentViewDto>, AppError> {
+    let mut svc = lock_app(&state)?;
+    #[allow(clippy::cast_possible_truncation)]
+    let segs = svc.split_segment_at(at_ms.round() as i64)?;
+    Ok(segs.into_iter().map(seg_dto_to_view).collect())
+}
+
+#[tauri::command]
+fn merge_next_segment(
+    state: State<'_, ManagedApp>,
+    segment_id: String,
+) -> Result<Vec<SegmentViewDto>, AppError> {
+    let mut svc = lock_app(&state)?;
+    let segs = svc.merge_next_segment(&segment_id)?;
+    Ok(segs.into_iter().map(seg_dto_to_view).collect())
+}
+
+#[tauri::command]
+fn undo_segment_edit(state: State<'_, ManagedApp>) -> Result<Vec<SegmentViewDto>, AppError> {
+    let mut svc = lock_app(&state)?;
+    let segs = svc.undo_segment_edit()?;
+    Ok(segs.into_iter().map(seg_dto_to_view).collect())
+}
+
+#[tauri::command]
+fn redo_segment_edit(state: State<'_, ManagedApp>) -> Result<Vec<SegmentViewDto>, AppError> {
+    let mut svc = lock_app(&state)?;
+    let segs = svc.redo_segment_edit()?;
+    Ok(segs.into_iter().map(seg_dto_to_view).collect())
+}
+
+#[tauri::command]
+fn preview_auto_segment(
+    state: State<'_, ManagedApp>,
+    noise_threshold: u16,
+    min_pause_ms: u32,
+    min_segment_ms: u32,
+    allowed_noise_bursts: u32,
+    trim_silence: bool,
+) -> Result<Vec<[f64; 2]>, AppError> {
+    let svc = lock_app(&state)?;
+    let params = SegmentationParams {
+        noise_threshold,
+        min_pause_ms,
+        min_segment_ms,
+        allowed_noise_bursts,
+        trim_silence,
+    };
+    let intervals = svc.preview_auto_segment(params, None)?;
+    #[allow(clippy::cast_precision_loss)]
+    Ok(intervals
+        .into_iter()
+        .map(|(s, e)| [s as f64, e as f64])
+        .collect())
+}
+
+#[tauri::command]
+fn apply_auto_segment(
+    state: State<'_, ManagedApp>,
+    noise_threshold: u16,
+    min_pause_ms: u32,
+    min_segment_ms: u32,
+    allowed_noise_bursts: u32,
+    trim_silence: bool,
+) -> Result<Vec<SegmentViewDto>, AppError> {
+    let mut svc = lock_app(&state)?;
+    let params = SegmentationParams {
+        noise_threshold,
+        min_pause_ms,
+        min_segment_ms,
+        allowed_noise_bursts,
+        trim_silence,
+    };
+    let segs = svc.apply_auto_segment(params, None)?;
+    Ok(segs.into_iter().map(seg_dto_to_view).collect())
+}
+
+#[tauri::command]
+fn check_dictation_sentence(reference: String, input: String, lang: String) -> DictationCheckDto {
+    let res = align(&reference, &input, &lang, &ScoringPolicy::default());
+    let items = res
+        .items
+        .into_iter()
+        .map(|it| {
+            let (status, typed) = match it.status {
+                TokenStatus::Correct => ("correct".to_string(), None),
+                TokenStatus::Missing => ("missing".to_string(), None),
+                TokenStatus::Wrong { typed, kind } => {
+                    let s = match kind {
+                        WrongKind::Spelling => "spelling",
+                        WrongKind::WrongWord => "wrongWord",
+                    };
+                    (s.to_string(), Some(typed))
+                }
+            };
+            DictationTokenDto {
+                reference: it.reference.text,
+                status,
+                typed,
+            }
+        })
+        .collect();
+    let extras = res.extras.into_iter().map(|e| e.typed.text).collect();
+
+    DictationCheckDto {
+        score: res.stats.score,
+        n: u32::try_from(res.stats.n).unwrap_or(u32::MAX),
+        c: u32::try_from(res.stats.c).unwrap_or(u32::MAX),
+        s: u32::try_from(res.stats.s).unwrap_or(u32::MAX),
+        d: u32::try_from(res.stats.d).unwrap_or(u32::MAX),
+        i: u32::try_from(res.stats.i).unwrap_or(u32::MAX),
+        items,
+        extras,
+    }
+}
+
+#[tauri::command]
+#[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
+fn toggle_bookmark(
+    state: State<'_, ManagedApp>,
+    slot: u8,
+    from_ms: f64,
+) -> Result<Vec<BookmarkViewDto>, AppError> {
+    let svc = lock_app(&state)?;
+    let ws_id = svc
+        .active_workspace_id()
+        .ok_or(AppServiceError::NoActiveSession)?;
+    let _ = m3_toggle_bookmark(svc.storage(), ws_id, slot, Ms(from_ms.round() as i64), None)?;
+    let list = list_bookmarks(svc.storage(), ws_id)?;
+    Ok(list
+        .into_iter()
+        .map(|b| BookmarkViewDto {
+            slot: b.slot,
+            from_ms: b.from_ms.0 as f64,
+            to_ms: b.to_ms.map(|m| m.0 as f64),
+        })
+        .collect())
+}
+
+#[tauri::command]
+#[allow(clippy::cast_precision_loss)]
+fn get_bookmarks(state: State<'_, ManagedApp>) -> Result<Vec<BookmarkViewDto>, AppError> {
+    let svc = lock_app(&state)?;
+    let Some(ws_id) = svc.active_workspace_id() else {
+        return Ok(Vec::new());
+    };
+    let list = list_bookmarks(svc.storage(), ws_id)?;
+    Ok(list
+        .into_iter()
+        .map(|b| BookmarkViewDto {
+            slot: b.slot,
+            from_ms: b.from_ms.0 as f64,
+            to_ms: b.to_ms.map(|m| m.0 as f64),
+        })
+        .collect())
+}
+
+#[tauri::command]
+fn add_playlist_entry(
+    state: State<'_, ManagedApp>,
+    path: String,
+) -> Result<Vec<PlaylistItemViewDto>, AppError> {
+    let svc = lock_app(&state)?;
+    let _ = add_playlist_item(svc.storage(), PlaylistKind::Media, &path, None)?;
+    let items = list_playlist_items(svc.storage())?;
+    Ok(items
+        .into_iter()
+        .map(|it| PlaylistItemViewDto {
+            id: it.id,
+            kind: format!("{:?}", it.kind),
+            path: it.path,
+        })
+        .collect())
+}
+
+#[tauri::command]
+fn get_playlist_entries(
+    state: State<'_, ManagedApp>,
+) -> Result<Vec<PlaylistItemViewDto>, AppError> {
+    let svc = lock_app(&state)?;
+    let items = list_playlist_items(svc.storage())?;
+    Ok(items
+        .into_iter()
+        .map(|it| PlaylistItemViewDto {
+            id: it.id,
+            kind: format!("{:?}", it.kind),
+            path: it.path,
+        })
+        .collect())
+}
+
+#[tauri::command]
+fn add_vocab_entry(
+    state: State<'_, ManagedApp>,
+    word: String,
+    lemma: String,
+    level: u8,
+    context: String,
+) -> Result<Vec<VocabViewDto>, AppError> {
+    let svc = lock_app(&state)?;
+    let _ = upsert_vocab(svc.storage(), &word, &lemma, level, &context)?;
+    let list = m5_list_vocab(svc.storage(), None)?;
+    Ok(list
+        .into_iter()
+        .map(|v| VocabViewDto {
+            id: v.id,
+            word: v.word,
+            lemma: v.lemma,
+            level: v.level,
+            context_json: v.context_json,
+        })
+        .collect())
+}
+
+#[tauri::command]
+fn get_vocab_entries(state: State<'_, ManagedApp>) -> Result<Vec<VocabViewDto>, AppError> {
+    let svc = lock_app(&state)?;
+    let list = m5_list_vocab(svc.storage(), None)?;
+    Ok(list
+        .into_iter()
+        .map(|v| VocabViewDto {
+            id: v.id,
+            word: v.word,
+            lemma: v.lemma,
+            level: v.level,
+            context_json: v.context_json,
+        })
+        .collect())
+}
+
+#[tauri::command]
+fn star_hard_sentence(
+    state: State<'_, ManagedApp>,
+    segment_id: String,
+    text: String,
+) -> Result<Vec<HardSentenceViewDto>, AppError> {
+    let svc = lock_app(&state)?;
+    let ws_id = svc
+        .active_workspace_id()
+        .ok_or(AppServiceError::NoActiveSession)?;
+    let _ = add_hard_sentence(
+        svc.storage(),
+        ws_id,
+        &segment_id,
+        &text,
+        HardSentenceSource::Manual,
+    )?;
+    let list = m5_list_hard_sentences(svc.storage())?;
+    Ok(list
+        .into_iter()
+        .map(|h| HardSentenceViewDto {
+            id: h.id,
+            segment_id: h.segment_id,
+            snapshot_text: h.snapshot_text,
+        })
+        .collect())
+}
+
+#[tauri::command]
+fn get_hard_sentences(state: State<'_, ManagedApp>) -> Result<Vec<HardSentenceViewDto>, AppError> {
+    let svc = lock_app(&state)?;
+    let list = m5_list_hard_sentences(svc.storage())?;
+    Ok(list
+        .into_iter()
+        .map(|h| HardSentenceViewDto {
+            id: h.id,
+            segment_id: h.segment_id,
+            snapshot_text: h.snapshot_text,
+        })
+        .collect())
+}
+
+#[tauri::command]
+#[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
+fn log_study_checkin(
+    state: State<'_, ManagedApp>,
+    date: String,
+    activity: String,
+    active_ms: f64,
+) -> Result<StudyStatsViewDto, AppError> {
+    let svc = lock_app(&state)?;
+    let study = log_study_and_checkin(
+        svc.storage(),
+        &date,
+        svc.active_workspace_id(),
+        &activity,
+        active_ms.round() as i64,
+        "{}",
+    )?;
+    Ok(StudyStatsViewDto {
+        total_active_ms: study.total_active_ms as f64,
+        checkin_days: u32::try_from(study.checkin_days).unwrap_or(u32::MAX),
+        checked_in_today: study.checked_in_today,
+    })
+}
+
+#[tauri::command]
+fn start_recording(state: State<'_, ManagedApp>) -> Result<(), AppError> {
+    let mut svc = lock_app(&state)?;
+    Ok(svc.start_recording()?)
+}
+
+#[tauri::command]
+fn poll_recording_level(state: State<'_, ManagedApp>) -> Result<f32, AppError> {
+    let svc = lock_app(&state)?;
+    Ok(svc.recording_level())
+}
+
+#[allow(clippy::cast_possible_truncation)]
+fn ms_from_f64(v: f64) -> Ms {
+    Ms(v.round() as i64)
+}
+
+#[tauri::command]
+fn stop_recording_and_score(
+    state: State<'_, ManagedApp>,
+    segment_id: String,
+    start_ms: Option<f64>,
+    end_ms: Option<f64>,
+) -> Result<SpeakingScoreViewDto, AppError> {
+    let mut svc = lock_app(&state)?;
+    let s = svc.stop_recording_and_score_range(
+        &segment_id,
+        start_ms.map(ms_from_f64),
+        end_ms.map(ms_from_f64),
+    )?;
+    Ok(SpeakingScoreViewDto {
+        recording_id: s.recording_id,
+        recording_path: s.recording_path,
+        overall: s.overall,
+        intonation: s.intonation,
+        fluency: s.fluency,
+        volume: s.volume,
+        completeness: s.completeness,
+        ref_f0: s.ref_f0,
+        user_f0: s.user_f0,
+        ref_wave: s.ref_wave,
+        user_wave: s.user_wave,
+    })
+}
+
+#[tauri::command]
+fn lookup_word(query: String, mode: String) -> Result<Vec<DictEntryDto>, AppError> {
+    let trimmed = query.trim();
+    if trimmed.is_empty() {
+        return Ok(Vec::new());
+    }
+    let Ok(data_dir) = el_storage::default_data_dir() else {
+        return Ok(Vec::new());
+    };
+    let dict_path = data_dir.join("dict.db");
+    if !dict_path.exists() {
+        return Ok(Vec::new());
+    }
+    let db = el_dict::DictDb::open(&dict_path).map_err(|e| AppError {
+        code: "DICT_ERROR".to_string(),
+        message_key: "errors.generic".to_string(),
+        detail: Some(e.to_string()),
+    })?;
+    let entries = match mode.as_str() {
+        "prefix" => db.search_prefix(trimmed, 20),
+        "contains" => db.search_contains(trimmed, 20),
+        _ => db.lookup(trimmed).map(|opt| opt.into_iter().collect()),
+    }
+    .map_err(|e| AppError {
+        code: "DICT_ERROR".to_string(),
+        message_key: "errors.generic".to_string(),
+        detail: Some(e.to_string()),
+    })?;
+    Ok(entries
+        .into_iter()
+        .map(|e| DictEntryDto {
+            word: e.word,
+            phonetic_ipa: e.phonetic_ipa,
+            definition_en: e.definition_en,
+            translation_zh: e.translation_zh,
+            pos: e.pos,
+            frq_rank: e.frq_rank,
+            oxford: e.oxford,
+        })
+        .collect())
+}
+
+#[tauri::command]
+fn scramble_sentence(sentence: String, lang: String, seed: u32) -> Vec<String> {
+    dict_scramble_tokens(&sentence, &lang, u64::from(seed))
+}
+
+#[tauri::command]
+fn check_sentence_order(reference: String, arranged: Vec<String>, lang: String) -> bool {
+    dict_check_sentence_order(&reference, &arranged, &lang)
+}
+
+#[tauri::command]
+async fn pick_save_ecw() -> Result<Option<String>, AppError> {
+    let picked = tauri::async_runtime::spawn_blocking(|| {
+        rfd::FileDialog::new()
+            .add_filter("EchoLoop Courseware", &["ecw"])
+            .set_file_name("lesson.ecw")
+            .save_file()
+    })
+    .await
+    .map_err(|e| AppError {
+        code: "DIALOG_ERROR".to_string(),
+        message_key: "errors.dialog".to_string(),
+        detail: Some(e.to_string()),
+    })?;
+    Ok(picked.map(|p| p.to_string_lossy().into_owned()))
+}
+
+#[tauri::command]
+async fn pick_open_ecw() -> Result<Option<String>, AppError> {
+    let picked = tauri::async_runtime::spawn_blocking(|| {
+        rfd::FileDialog::new()
+            .add_filter("EchoLoop Courseware", &["ecw"])
+            .pick_file()
+    })
+    .await
+    .map_err(|e| AppError {
+        code: "DIALOG_ERROR".to_string(),
+        message_key: "errors.dialog".to_string(),
+        detail: Some(e.to_string()),
+    })?;
+    Ok(picked.map(|p| p.to_string_lossy().into_owned()))
+}
+
+#[tauri::command]
+async fn export_courseware(
+    state: State<'_, ManagedApp>,
+    out_ecw: String,
+    title: String,
+) -> Result<u32, AppError> {
+    let app = Arc::clone(&state.0);
+    let ecw_path = std::path::PathBuf::from(out_ecw);
+    let count = tauri::async_runtime::spawn_blocking(move || {
+        let svc = app.lock().map_err(|_| AppError {
+            code: "STATE_POISONED".to_string(),
+            message_key: "errors.statePoisoned".to_string(),
+            detail: None,
+        })?;
+        svc.export_courseware_ecw(&ecw_path, &title)
+            .map_err(AppError::from)
+    })
+    .await
+    .map_err(|e| AppError {
+        code: "JOIN_ERROR".to_string(),
+        message_key: "errors.generic".to_string(),
+        detail: Some(e.to_string()),
+    })??;
+    Ok(u32::try_from(count).unwrap_or(u32::MAX))
+}
+
+#[tauri::command]
+async fn open_courseware(
+    state: State<'_, ManagedApp>,
+    ecw_path: String,
+) -> Result<WorkspaceViewDto, AppError> {
+    let app = Arc::clone(&state.0);
+    let path = std::path::PathBuf::from(ecw_path);
+    let ws = tauri::async_runtime::spawn_blocking(move || {
+        let mut svc = app.lock().map_err(|_| AppError {
+            code: "STATE_POISONED".to_string(),
+            message_key: "errors.statePoisoned".to_string(),
+            detail: None,
+        })?;
+        svc.import_courseware_ecw(&path, false)
+            .map_err(AppError::from)
+    })
+    .await
+    .map_err(|e| AppError {
+        code: "JOIN_ERROR".to_string(),
+        message_key: "errors.generic".to_string(),
+        detail: Some(e.to_string()),
+    })??;
+    Ok(workspace_to_dto(ws))
+}
+
+#[tauri::command]
+async fn pick_save_wav() -> Result<Option<String>, AppError> {
+    let picked = tauri::async_runtime::spawn_blocking(|| {
+        rfd::FileDialog::new()
+            .add_filter("WAV Audio", &["wav"])
+            .set_file_name("echoloop_export.wav")
+            .save_file()
+    })
+    .await
+    .map_err(|e| AppError {
+        code: "DIALOG_ERROR".to_string(),
+        message_key: "errors.dialog".to_string(),
+        detail: Some(e.to_string()),
+    })?;
+    Ok(picked.map(|p| p.to_string_lossy().into_owned()))
+}
+
+#[tauri::command]
+async fn pick_audio_files() -> Result<Vec<String>, AppError> {
+    let picked = tauri::async_runtime::spawn_blocking(|| {
+        rfd::FileDialog::new()
+            .add_filter(
+                "Audio",
+                &["mp3", "wav", "flac", "aac", "m4a", "ogg", "opus"],
+            )
+            .pick_files()
+    })
+    .await
+    .map_err(|e| AppError {
+        code: "DIALOG_ERROR".to_string(),
+        message_key: "errors.dialog".to_string(),
+        detail: Some(e.to_string()),
+    })?;
+    Ok(picked
+        .unwrap_or_default()
+        .into_iter()
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect())
+}
+
+#[tauri::command]
+#[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
+async fn export_repeat_audio(
+    state: State<'_, ManagedApp>,
+    out_wav: String,
+    with_lrc: bool,
+    repeat_count: u8,
+    pause_ms: f64,
+) -> Result<ExportSummaryDto, AppError> {
+    let app = Arc::clone(&state.0);
+    let wav_path = std::path::PathBuf::from(&out_wav);
+    let summary = tauri::async_runtime::spawn_blocking(move || {
+        let svc = app.lock().map_err(|_| AppError {
+            code: "STATE_POISONED".to_string(),
+            message_key: "errors.statePoisoned".to_string(),
+            detail: None,
+        })?;
+        svc.export_active_segments_wav(&wav_path, with_lrc, repeat_count, pause_ms.round() as i64)
+            .map_err(AppError::from)
+    })
+    .await
+    .map_err(|e| AppError {
+        code: "JOIN_ERROR".to_string(),
+        message_key: "errors.generic".to_string(),
+        detail: Some(e.to_string()),
+    })??;
+    let out_lrc = with_lrc.then(|| {
+        std::path::Path::new(&out_wav)
+            .with_extension("lrc")
+            .to_string_lossy()
+            .into_owned()
+    });
+    Ok(ExportSummaryDto {
+        segment_count: u32::try_from(summary.segment_count).unwrap_or(u32::MAX),
+        total_duration_ms: summary.total_duration_ms as f64,
+        out_wav,
+        out_lrc,
+    })
+}
+
+#[tauri::command]
+#[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
+async fn merge_audio_files(
+    state: State<'_, ManagedApp>,
+    paths: Vec<String>,
+    out_wav: String,
+    gap_ms: f64,
+) -> Result<ExportSummaryDto, AppError> {
+    let app = Arc::clone(&state.0);
+    let path_bufs: Vec<std::path::PathBuf> =
+        paths.into_iter().map(std::path::PathBuf::from).collect();
+    let wav_path = std::path::PathBuf::from(&out_wav);
+    let summary = tauri::async_runtime::spawn_blocking(move || {
+        let svc = app.lock().map_err(|_| AppError {
+            code: "STATE_POISONED".to_string(),
+            message_key: "errors.statePoisoned".to_string(),
+            detail: None,
+        })?;
+        svc.merge_audio_files(&path_bufs, &wav_path, gap_ms.round() as i64)
+            .map_err(AppError::from)
+    })
+    .await
+    .map_err(|e| AppError {
+        code: "JOIN_ERROR".to_string(),
+        message_key: "errors.generic".to_string(),
+        detail: Some(e.to_string()),
+    })??;
+    Ok(ExportSummaryDto {
+        segment_count: u32::try_from(summary.segment_count).unwrap_or(u32::MAX),
+        total_duration_ms: summary.total_duration_ms as f64,
+        out_wav,
+        out_lrc: None,
+    })
+}
+
+#[derive(Clone, Serialize)]
+struct AsrProgressEvent {
+    done: u32,
+    total: u32,
+}
+
+#[tauri::command]
+#[allow(clippy::cast_precision_loss)]
+fn align_transcript(
+    state: State<'_, ManagedApp>,
+    transcript: String,
+) -> Result<Vec<SegmentViewDto>, AppError> {
+    let mut svc = lock_app(&state)?;
+    let dtos = svc.align_transcript_active_workspace(&transcript)?;
+    Ok(dtos
+        .into_iter()
+        .map(|s| SegmentViewDto {
+            id: s.id,
+            start_ms: s.start_ms as f64,
+            end_ms: s.end_ms as f64,
+            text: s.text,
+            translation: s.translation,
+            selected: s.selected,
+        })
+        .collect())
+}
+
+#[tauri::command]
+#[allow(clippy::cast_precision_loss)]
+async fn transcribe_media(
+    app_handle: tauri::AppHandle,
+    state: State<'_, ManagedApp>,
+    lang: Option<String>,
+) -> Result<Vec<SegmentViewDto>, AppError> {
+    let job = {
+        let svc = lock_app(&state)?;
+        svc.prepare_transcription()?
+    };
+
+    let segs = tauri::async_runtime::spawn_blocking(move || {
+        el_app::AppService::run_transcription_job_with_progress(
+            &job,
+            lang.as_deref(),
+            |done, total| {
+                let _ = app_handle.emit("asr-progress", AsrProgressEvent { done, total });
+            },
+        )
+        .map(|list| (job.workspace_id, job.duration_ms, list))
+        .map_err(AppError::from)
+    })
+    .await
+    .map_err(|e| AppError {
+        code: "JOIN_ERROR".to_string(),
+        message_key: "errors.generic".to_string(),
+        detail: Some(e.to_string()),
+    })??;
+
+    let dtos = {
+        let mut svc = lock_app(&state)?;
+        svc.apply_transcription(&segs.0, segs.1, segs.2)?
+    };
+    Ok(dtos
+        .into_iter()
+        .map(|s| SegmentViewDto {
+            id: s.id,
+            start_ms: s.start_ms as f64,
+            end_ms: s.end_ms as f64,
+            text: s.text,
+            translation: s.translation,
+            selected: s.selected,
+        })
+        .collect())
+}
+
+#[tauri::command]
+fn get_reference_waveform(
+    state: State<'_, ManagedApp>,
+    segment_id: String,
+    start_ms: Option<f64>,
+    end_ms: Option<f64>,
+) -> Result<Vec<f32>, AppError> {
+    let svc = lock_app(&state)?;
+    Ok(svc.reference_waveform(
+        &segment_id,
+        start_ms.map(ms_from_f64),
+        end_ms.map(ms_from_f64),
+    )?)
+}
+
+#[tauri::command]
+#[allow(clippy::cast_precision_loss)]
+fn get_segment_words(
+    state: State<'_, ManagedApp>,
+    segment_id: String,
+) -> Result<Vec<WordTimingViewDto>, AppError> {
+    let svc = lock_app(&state)?;
+    let words = svc.segment_words(&segment_id)?;
+    Ok(words
+        .into_iter()
+        .map(|(word, start, end)| WordTimingViewDto {
+            word,
+            start_ms: start.0 as f64,
+            end_ms: end.0 as f64,
+        })
+        .collect())
+}
+
+#[tauri::command]
+fn play_region(
+    state: State<'_, ManagedApp>,
+    from_ms: f64,
+    to_ms: f64,
+) -> Result<PlaybackViewDto, AppError> {
+    let mut svc = lock_app(&state)?;
+    let snap = svc.play_region(ms_from_f64(from_ms), ms_from_f64(to_ms))?;
+    Ok(playback_to_dto(snap))
+}
+
+#[tauri::command]
+#[allow(clippy::cast_precision_loss)]
+fn get_study_stats(
+    state: State<'_, ManagedApp>,
+    today: String,
+) -> Result<StudyStatsViewDto, AppError> {
+    let svc = lock_app(&state)?;
+    let study = m5_get_study_stats(svc.storage(), &today)?;
+    Ok(StudyStatsViewDto {
+        total_active_ms: study.total_active_ms as f64,
+        checkin_days: u32::try_from(study.checkin_days).unwrap_or(u32::MAX),
+        checked_in_today: study.checked_in_today,
+    })
+}
+
+fn mode_to_str(mode: RepeatMode) -> String {
+    match mode {
+        RepeatMode::Marked => "marked",
+        RepeatMode::OneKey => "oneKey",
+        RepeatMode::TwoKey => "twoKey",
+        RepeatMode::Continuous => "continuous",
+    }
+    .to_string()
+}
+
+fn phase_to_str(phase: Phase) -> String {
+    match phase {
+        Phase::Idle => "idle",
+        Phase::Playing => "playing",
+        Phase::PausedPlaying => "pausedPlaying",
+        Phase::WaitingPause => "waitingPause",
+        Phase::PausedAfterWait => "pausedAfterWait",
+    }
+    .to_string()
+}
+
+#[allow(clippy::cast_precision_loss)]
+fn seg_dto_to_view(s: SegmentDto) -> SegmentViewDto {
+    SegmentViewDto {
+        id: s.id,
+        start_ms: s.start_ms as f64,
+        end_ms: s.end_ms as f64,
+        text: s.text,
+        translation: s.translation,
+        selected: s.selected,
+    }
+}
+
+#[allow(clippy::cast_precision_loss)]
+fn workspace_to_dto(ws: WorkspaceSnapshot) -> WorkspaceViewDto {
+    WorkspaceViewDto {
+        quick_hash: ws.quick_hash,
+        title: ws.title,
+        sample_rate: ws.sample_rate,
+        duration_ms: ws.duration_ms as f64,
+        segments: ws.segments.into_iter().map(seg_dto_to_view).collect(),
+        repeat_mode: mode_to_str(ws.repeat_mode),
+        current_segment_id: ws.current_segment_id,
+        rate: ws.rate,
+        volume: ws.volume,
+    }
+}
+
+#[allow(clippy::cast_precision_loss)]
+fn playback_to_dto(snap: PlaybackSnapshot) -> PlaybackViewDto {
+    PlaybackViewDto {
+        pos_ms: snap.pos_ms as f64,
+        is_playing: snap.is_playing,
+        phase: phase_to_str(snap.phase),
+        repeat_mode: mode_to_str(snap.repeat_mode),
+        current_segment_id: snap.current_segment_id,
+        region: snap.region.map(|r| RegionDto {
+            from_ms: r.from.0 as f64,
+            to_ms: r.to.0 as f64,
+        }),
+        pass_index: u32::try_from(snap.pass_index).unwrap_or(u32::MAX),
+        loop_index: snap.loop_index,
+        rate: snap.rate,
+        volume: snap.volume,
+    }
+}
+
+#[tauri::command]
+async fn pick_media_file() -> Result<Option<String>, AppError> {
+    let picked = tauri::async_runtime::spawn_blocking(|| {
+        rfd::FileDialog::new()
+            .add_filter(
+                "Media",
+                &[
+                    "mp3", "wav", "flac", "aac", "m4a", "ogg", "opus", "mp4", "mkv", "webm", "avi",
+                    "mov",
+                ],
+            )
+            .pick_file()
+    })
+    .await
+    .map_err(|e| AppError {
+        code: "DIALOG_ERROR".to_string(),
+        message_key: "errors.dialog".to_string(),
+        detail: Some(e.to_string()),
+    })?;
+    Ok(picked.map(|p| p.to_string_lossy().into_owned()))
+}
+
+fn build_specta() -> Builder<tauri::Wry> {
+    Builder::<tauri::Wry>::new().commands(collect_commands![
+        app_health,
+        pick_media_file,
+        open_media,
+        dispatch_repeat_action,
+        click_waveform,
+        set_playback_rate,
+        set_playback_volume,
+        set_repeat_mode,
+        poll_playback,
+        split_segment_at,
+        merge_next_segment,
+        undo_segment_edit,
+        redo_segment_edit,
+        preview_auto_segment,
+        apply_auto_segment,
+        check_dictation_sentence,
+        toggle_bookmark,
+        get_bookmarks,
+        add_playlist_entry,
+        get_playlist_entries,
+        add_vocab_entry,
+        get_vocab_entries,
+        star_hard_sentence,
+        get_hard_sentences,
+        log_study_checkin,
+        get_study_stats,
+        start_recording,
+        poll_recording_level,
+        stop_recording_and_score,
+        transcribe_media,
+        align_transcript,
+        lookup_word,
+        scramble_sentence,
+        check_sentence_order,
+        pick_save_wav,
+        pick_audio_files,
+        pick_save_ecw,
+        pick_open_ecw,
+        export_courseware,
+        open_courseware,
+        export_repeat_audio,
+        merge_audio_files,
+        get_reference_waveform,
+        get_segment_words,
+        play_region
+    ])
+}
+
+/// Starts the `EchoLoop` Tauri desktop application.
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    let data_dir =
+        el_storage::default_data_dir().unwrap_or_else(|_| std::env::temp_dir().join("EchoLoop"));
+    let service = match AppService::new(data_dir) {
+        Ok(svc) => svc,
+        Err(err) => {
+            eprintln!("failed to initialize AppService: {err}");
+            return;
+        }
+    };
+
+    let builder = build_specta();
+    if let Err(err) = tauri::Builder::default()
+        .manage(ManagedApp(Arc::new(Mutex::new(service))))
+        .register_uri_scheme_protocol("el", |_ctx, request| serve_el_protocol(&request))
+        .invoke_handler(builder.invoke_handler())
+        .setup(move |app| {
+            builder.mount_events(app)?;
+            if let Some(win) = app.get_webview_window("main") {
+                let _ = win.set_icon(tauri::include_image!("icons/icon.png"));
+            }
+            Ok(())
+        })
+        .run(tauri::generate_context!())
+    {
+        eprintln!("error while running echoloop desktop: {err}");
+    }
+}
+
+fn serve_el_protocol(request: &tauri::http::Request<Vec<u8>>) -> tauri::http::Response<Vec<u8>> {
+    let uri = request.uri();
+    let segments: Vec<&str> = uri
+        .path()
+        .trim_start_matches('/')
+        .split('/')
+        .filter(|s| !s.is_empty())
+        .collect();
+
+    let rec_id = if uri.host() == Some("recording") && segments.len() == 1 {
+        Some(segments[0])
+    } else if segments.len() == 2 && segments[0] == "recording" {
+        Some(segments[1])
+    } else {
+        None
+    };
+    if let Some(raw_name) = rec_id {
+        let id = raw_name.trim_end_matches(".wav");
+        if id.is_empty()
+            || !id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+        {
+            return http_error(400, b"invalid recording id");
+        }
+        let Ok(data_dir) = el_storage::default_data_dir() else {
+            return http_error(500, b"failed to resolve data directory");
+        };
+        let wav_path = data_dir.join("recordings").join(format!("{id}.wav"));
+        let Ok(wav_bytes) = std::fs::read(&wav_path) else {
+            return http_error(404, b"recording not found");
+        };
+        return tauri::http::Response::builder()
+            .status(200)
+            .header("content-type", "audio/wav")
+            .header("access-control-allow-origin", "*")
+            .body(wav_bytes)
+            .unwrap_or_else(|_| http_error(500, b"response build failed"));
+    }
+
+    let parsed = if uri.host() == Some("peaks") && segments.len() == 2 {
+        Some((segments[0], segments[1]))
+    } else if segments.len() == 3 && segments[0] == "peaks" {
+        Some((segments[1], segments[2]))
+    } else {
+        None
+    };
+
+    let Some((hash, level_str)) = parsed else {
+        return http_error(400, b"invalid el://peaks URI");
+    };
+
+    if hash.is_empty()
+        || !hash
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    {
+        return http_error(400, b"invalid media hash");
+    }
+
+    let Ok(level) = level_str.parse::<usize>() else {
+        return http_error(400, b"invalid peak level");
+    };
+
+    let Ok(data_dir) = el_storage::default_data_dir() else {
+        return http_error(500, b"failed to resolve data directory");
+    };
+    let peaks_path = data_dir
+        .join("cache")
+        .join("peaks")
+        .join(format!("{hash}.peaks"));
+    let Ok(file_bytes) = std::fs::read(&peaks_path) else {
+        return http_error(404, b"peaks file not found");
+    };
+
+    let Some(level_bytes) = el_dsp::extract_level_bytes(&file_bytes, level) else {
+        return http_error(404, b"peak level not found");
+    };
+
+    tauri::http::Response::builder()
+        .status(200)
+        .header("content-type", "application/octet-stream")
+        .header("access-control-allow-origin", "*")
+        .body(level_bytes.to_vec())
+        .unwrap_or_else(|_| http_error(500, b"response build failed"))
+}
+
+fn http_error(status: u16, msg: &[u8]) -> tauri::http::Response<Vec<u8>> {
+    tauri::http::Response::builder()
+        .status(status)
+        .header("content-type", "text/plain; charset=utf-8")
+        .header("access-control-allow-origin", "*")
+        .body(msg.to_vec())
+        .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use specta_typescript::Typescript;
+    use std::path::PathBuf;
+
+    #[test]
+    fn export_bindings() {
+        let bindings_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("src")
+            .join("bindings.ts");
+        let res = build_specta().export(Typescript::default(), &bindings_path);
+        assert!(res.is_ok(), "failed to export bindings.ts: {res:?}");
+    }
+}

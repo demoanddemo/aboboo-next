@@ -1,0 +1,1056 @@
+import { getDefaultBindings, type KeyBinding, resolveKeyEvent } from "@echoloop/keymap";
+import type { SegmentClickEvent, WaveformSegment } from "@echoloop/waveform";
+import { WaveformCanvas } from "@echoloop/waveform";
+import { listen } from "@tauri-apps/api/event";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
+import {
+  commands,
+  type BookmarkViewDto,
+  type PlaybackViewDto,
+  type SegmentViewDto,
+  type WorkspaceViewDto,
+} from "../bindings.js";
+import { DictationPanel } from "../features/dictation/DictationPanel.js";
+import { WordLookupDrawer } from "../features/dict/WordLookupDrawer.js";
+import { LibraryPanel } from "../features/library/LibraryPanel.js";
+import { SettingsPanel } from "../features/settings/SettingsPanel.js";
+import { SpeakingPanel } from "../features/speaking/SpeakingPanel.js";
+import { ToolsPanel } from "../features/tools/ToolsPanel.js";
+
+type ActiveTab = "listen" | "dictation" | "speaking" | "tools" | "library" | "settings";
+
+function formatIpcError(err: unknown): string {
+  if (err instanceof Error) return err.message;
+  if (typeof err === "object" && err !== null) {
+    const rec = err as Record<string, unknown>;
+    if (typeof rec["detail"] === "string" && rec["detail"].length > 0) return rec["detail"];
+    if (typeof rec["messageKey"] === "string" && rec["messageKey"].length > 0) {
+      return rec["messageKey"];
+    }
+    if (typeof rec["code"] === "string" && rec["code"].length > 0) return rec["code"];
+  }
+  return String(err);
+}
+
+function formatMs(ms: number): string {
+  const totalSec = Math.max(0, Math.floor(ms / 1000));
+  const min = Math.floor(totalSec / 60);
+  const sec = totalSec % 60;
+  const remMs = Math.max(0, Math.floor(ms % 1000));
+  return `${String(min).padStart(2, "0")}:${String(sec).padStart(2, "0")}.${String(remMs).padStart(3, "0")}`;
+}
+
+export function App() {
+  const { t, i18n } = useTranslation();
+  const [activeTab, setActiveTab] = useState<ActiveTab>("listen");
+  const [mediaPath, setMediaPath] = useState("");
+  const [workspace, setWorkspace] = useState<WorkspaceViewDto | null>(null);
+  const [playback, setPlayback] = useState<PlaybackViewDto | null>(null);
+  const [bookmarks, setBookmarks] = useState<BookmarkViewDto[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [viewRange, setViewRange] = useState<{ startMs: number; endMs: number }>({
+    startMs: 0,
+    endMs: 10_000,
+  });
+
+  // Smart segmentation panel state
+  const [showSegPanel, setShowSegPanel] = useState(false);
+  const [transcribing, setTranscribing] = useState(false);
+  const [asrProgress, setAsrProgress] = useState<{ done: number; total: number } | null>(null);
+  const [lookupQuery, setLookupQuery] = useState<string | null>(null);
+  const [showAlignPanel, setShowAlignPanel] = useState(false);
+  const [alignText, setAlignText] = useState("");
+
+  useEffect(() => {
+    let unlisten: (() => void) | null = null;
+    void listen<{ done: number; total: number }>("asr-progress", (ev) => {
+      setAsrProgress(ev.payload);
+    }).then((fn) => {
+      unlisten = fn;
+    });
+    return () => {
+      if (unlisten !== null) unlisten();
+    };
+  }, []);
+  const [noiseThreshold, setNoiseThreshold] = useState(2000);
+  const [minPauseMs, setMinPauseMs] = useState(400);
+  const [minSegmentMs, setMinSegmentMs] = useState(1200);
+  const [allowedBursts, setAllowedBursts] = useState(2);
+  const [trimSilence, setTrimSilence] = useState(true);
+  const [previewCount, setPreviewCount] = useState<number | null>(null);
+
+  const playheadMsRef = useRef<number>(0);
+  const [bindings, setBindings] = useState<KeyBinding[]>(() => {
+    try {
+      const saved = window.localStorage.getItem("echoloop.keymap");
+      if (saved !== null) {
+        const parsed = JSON.parse(saved) as KeyBinding[];
+        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+      }
+    } catch {
+      // ignore invalid storage
+    }
+    return getDefaultBindings();
+  });
+
+  const handleChangeBindings = useCallback((next: KeyBinding[]): void => {
+    setBindings(next);
+    try {
+      window.localStorage.setItem("echoloop.keymap", JSON.stringify(next));
+    } catch {
+      // ignore storage quota errors
+    }
+  }, []);
+  const isMac = useMemo(
+    () => typeof navigator !== "undefined" && /Mac|iPhone|iPad/i.test(navigator.userAgent),
+    [],
+  );
+
+  const toggleLanguage = (): void => {
+    const next = i18n.language === "zh-CN" ? "en" : "zh-CN";
+    void i18n.changeLanguage(next);
+  };
+
+  const applyPlayback = useCallback((snap: PlaybackViewDto): void => {
+    playheadMsRef.current = snap.posMs ?? 0;
+    setPlayback(snap);
+  }, []);
+
+  const updateSegments = useCallback((segments: SegmentViewDto[]): void => {
+    setWorkspace((prev) => (prev ? { ...prev, segments } : prev));
+    setPreviewCount(null);
+  }, []);
+
+  const openPath = useCallback(async (targetPath: string): Promise<void> => {
+    const trimmed = targetPath.trim();
+    if (trimmed.length === 0) return;
+    setMediaPath(trimmed);
+    setLoading(true);
+    setErrorMsg(null);
+    setPreviewCount(null);
+    try {
+      const ws = await commands.openMedia(trimmed);
+      setWorkspace(ws);
+      setViewRange({ startMs: 0, endMs: Math.max(1000, ws.durationMs ?? 1000) });
+      playheadMsRef.current = 0;
+      setPlayback({
+        posMs: 0,
+        isPlaying: false,
+        phase: "idle",
+        repeatMode: ws.repeatMode,
+        currentSegmentId: ws.currentSegmentId,
+        region: null,
+        passIndex: 0,
+        loopIndex: 0,
+        rate: ws.rate,
+        volume: ws.volume,
+      });
+      const bms = await commands.getBookmarks();
+      setBookmarks(bms);
+      setActiveTab("listen");
+    } catch (err) {
+      setErrorMsg(formatIpcError(err));
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  const runRepeatAction = useCallback(
+    async (actionId: string): Promise<void> => {
+      try {
+        const snap = await commands.dispatchRepeatAction(actionId);
+        applyPlayback(snap);
+      } catch (err) {
+        setErrorMsg(formatIpcError(err));
+      }
+    },
+    [applyPlayback],
+  );
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent): void => {
+      const target = e.target as HTMLElement | null;
+      const targetIsInput =
+        target !== null &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable);
+
+      const hit = resolveKeyEvent(
+        {
+          code: e.code,
+          ctrlKey: e.ctrlKey,
+          metaKey: e.metaKey,
+          altKey: e.altKey,
+          shiftKey: e.shiftKey,
+          isComposing: e.isComposing,
+          targetIsInput,
+        },
+        ["listen"],
+        bindings,
+        isMac,
+      );
+
+      if (hit === null) return;
+      e.preventDefault();
+
+      if (
+        hit.id === "transport.toggle" ||
+        hit.id === "repeat.key1" ||
+        hit.id === "repeat.key2" ||
+        hit.id === "segment.prev" ||
+        hit.id === "segment.next" ||
+        hit.id === "seek.regionStart"
+      ) {
+        void runRepeatAction(hit.id);
+      } else if (hit.id === "rate.up" && playback !== null) {
+        const curRate = playback.rate ?? 1;
+        const nextRate = Math.min(3.0, Number((curRate + 0.1).toFixed(2)));
+        void commands.setPlaybackRate(nextRate).then((r) => {
+          if (r !== null) setPlayback((p) => (p ? { ...p, rate: r } : p));
+        });
+      } else if (hit.id === "rate.down" && playback !== null) {
+        const curRate = playback.rate ?? 1;
+        const nextRate = Math.max(0.3, Number((curRate - 0.1).toFixed(2)));
+        void commands.setPlaybackRate(nextRate).then((r) => {
+          if (r !== null) setPlayback((p) => (p ? { ...p, rate: r } : p));
+        });
+      }
+    };
+
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [bindings, isMac, playback, runRepeatAction]);
+
+  useEffect(() => {
+    if (workspace === null) return;
+    const timer = window.setInterval(() => {
+      void commands.pollPlayback().then((snap) => {
+        if (snap !== null) {
+          playheadMsRef.current = snap.posMs ?? 0;
+          setPlayback((prev) => {
+            if (
+              prev !== null &&
+              prev.isPlaying === snap.isPlaying &&
+              prev.phase === snap.phase &&
+              prev.currentSegmentId === snap.currentSegmentId &&
+              prev.repeatMode === snap.repeatMode
+            ) {
+              return prev;
+            }
+            return snap;
+          });
+        }
+      });
+    }, 33);
+    return () => {
+      window.clearInterval(timer);
+    };
+  }, [workspace]);
+
+  const activeSegmentId = playback?.currentSegmentId ?? workspace?.currentSegmentId ?? null;
+  const activeSegment = useMemo(() => {
+    if (workspace === null || activeSegmentId === null) return null;
+    return workspace.segments.find((s) => s.id === activeSegmentId) ?? null;
+  }, [activeSegmentId, workspace]);
+
+  const waveformSegments: WaveformSegment[] = useMemo(() => {
+    if (workspace === null) return [];
+    return workspace.segments.map((s) => ({
+      id: s.id,
+      startMs: s.startMs ?? 0,
+      endMs: s.endMs ?? 0,
+      selected: s.selected,
+      highlighted: s.id === activeSegmentId,
+    }));
+  }, [activeSegmentId, workspace]);
+
+  const handleSegmentClick = (ev: SegmentClickEvent): void => {
+    if (workspace === null) return;
+    const idx =
+      ev.segmentId === null
+        ? null
+        : workspace.segments.findIndex((s) => s.id === ev.segmentId);
+    void commands
+      .clickWaveform(
+        ev.atMs,
+        ev.button,
+        ev.highlighted,
+        idx !== null && idx >= 0 ? idx : null,
+      )
+      .then(applyPlayback);
+  };
+
+  const zoom = (factor: number): void => {
+    if (workspace === null) return;
+    const totalDur = workspace.durationMs ?? 1000;
+    const span = viewRange.endMs - viewRange.startMs;
+    const center = (viewRange.startMs + viewRange.endMs) / 2;
+    const nextSpan = Math.max(1000, Math.min(totalDur, span * factor));
+    const startMs = Math.max(0, Math.min(totalDur - nextSpan, center - nextSpan / 2));
+    setViewRange({ startMs, endMs: startMs + nextSpan });
+  };
+
+  return (
+    <main className="mx-auto flex min-h-screen max-w-6xl flex-col gap-4 p-6 text-zinc-100">
+      <header className="flex flex-wrap items-center justify-between gap-3 border-b border-zinc-800 pb-4">
+        <div>
+          <h1 className="text-2xl font-semibold tracking-tight">{t("app.title")}</h1>
+          <p className="text-xs text-zinc-400">{t("app.subtitle")}</p>
+        </div>
+
+        <nav className="flex items-center gap-1 rounded-lg border border-zinc-800 bg-zinc-900 p-1 text-xs">
+          {(["listen", "dictation", "speaking", "tools", "library", "settings"] as const).map((tab) => (
+            <button
+              key={tab}
+              type="button"
+              onClick={() => {
+                setActiveTab(tab);
+              }}
+              className={`shrink-0 whitespace-nowrap rounded-md px-3 py-1.5 font-medium transition ${
+                activeTab === tab
+                  ? "bg-sky-600 text-white"
+                  : "text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200"
+              }`}
+            >
+              {t(`tabs.${tab}`)}
+            </button>
+          ))}
+        </nav>
+
+        <div className="flex flex-1 items-center justify-end gap-2">
+          <input
+            type="text"
+            value={mediaPath}
+            onChange={(e) => {
+              setMediaPath(e.target.value);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && mediaPath.trim().length > 0 && !loading) {
+                void openPath(mediaPath);
+              }
+            }}
+            placeholder={t("player.mediaPathPlaceholder")}
+            aria-label={t("player.mediaPathPlaceholder")}
+            className="w-full max-w-sm rounded-md border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-sm text-zinc-100 placeholder:text-zinc-500 focus:border-sky-500 focus:outline-none"
+          />
+          <button
+            type="button"
+            disabled={loading}
+            onClick={() => {
+              void commands.pickMediaFile().then((picked) => {
+                if (picked !== null) {
+                  setMediaPath(picked);
+                  void openPath(picked);
+                }
+              });
+            }}
+            className="shrink-0 whitespace-nowrap rounded-md border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-sm text-zinc-200 hover:bg-zinc-800 disabled:opacity-50"
+          >
+            {t("player.browseMedia")}
+          </button>
+          <button
+            type="button"
+            disabled={loading}
+            onClick={() => {
+              if (mediaPath.trim().length > 0) {
+                void openPath(mediaPath);
+              } else {
+                void commands.pickMediaFile().then((picked) => {
+                  if (picked !== null) {
+                    setMediaPath(picked);
+                    void openPath(picked);
+                  }
+                });
+              }
+            }}
+            className="shrink-0 whitespace-nowrap rounded-md bg-sky-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-sky-500 disabled:opacity-50"
+          >
+            {t("player.openMedia")}
+          </button>
+          <button
+            type="button"
+            onClick={toggleLanguage}
+            aria-label={t("app.languageToggle")}
+            className="shrink-0 whitespace-nowrap rounded-md border border-zinc-700 px-3 py-1.5 text-xs text-zinc-200 hover:bg-zinc-800"
+          >
+            {i18n.language}
+          </button>
+        </div>
+      </header>
+
+      {loading && (
+        <div className="rounded-md border border-sky-800 bg-sky-950/40 px-4 py-2 text-sm text-sky-300">
+          {t("player.loading")}
+        </div>
+      )}
+
+      {errorMsg !== null && (
+        <div className="rounded-md border border-rose-800 bg-rose-950/40 px-4 py-2 text-sm text-rose-300">
+          {errorMsg}
+        </div>
+      )}
+
+      {transcribing && (
+        <div className="flex items-center gap-3 rounded-md border border-emerald-800/70 bg-emerald-950/30 px-4 py-2 text-xs text-emerald-300">
+          <span className="shrink-0">{t("player.transcribing")}</span>
+          <div className="h-2 flex-1 overflow-hidden rounded bg-zinc-800">
+            <div
+              className="h-full bg-emerald-500 transition-all"
+              style={{
+                width: `${String(
+                  asrProgress !== null && asrProgress.total > 0
+                    ? Math.round((asrProgress.done / asrProgress.total) * 100)
+                    : 5,
+                )}%`,
+              }}
+            />
+          </div>
+          <span className="shrink-0 font-mono">
+            {asrProgress !== null
+              ? `${String(asrProgress.done)}/${String(asrProgress.total)} (${String(
+                  asrProgress.total > 0
+                    ? Math.round((asrProgress.done / asrProgress.total) * 100)
+                    : 0,
+                )}%)`
+              : "0%"}
+          </span>
+        </div>
+      )}
+
+      {lookupQuery !== null && (
+        <WordLookupDrawer
+          query={lookupQuery}
+          contextSentence={activeSegment?.text ?? ""}
+          onClose={() => {
+            setLookupQuery(null);
+          }}
+          onQueryChange={setLookupQuery}
+        />
+      )}
+
+      {activeTab === "dictation" && (
+        <DictationPanel
+          activeSegment={activeSegment}
+          segments={workspace?.segments ?? []}
+          onReplay={() => {
+            void runRepeatAction("transport.toggle");
+          }}
+          onPrevSegment={() => {
+            void runRepeatAction("nav.prevSegment");
+          }}
+          onNextSegment={() => {
+            void runRepeatAction("nav.nextSegment");
+          }}
+          onContinuousMode={() => {
+            void commands.setRepeatMode("continuous").then(applyPlayback);
+          }}
+        />
+      )}
+
+      {activeTab === "speaking" && (
+        <SpeakingPanel
+          activeSegment={activeSegment}
+          onPlayReference={() => {
+            void runRepeatAction("transport.toggle");
+          }}
+        />
+      )}
+
+      {activeTab === "tools" && (
+        <ToolsPanel
+          activeSegment={activeSegment}
+          hasWorkspace={workspace !== null}
+          onCoursewareOpened={(ws) => {
+            setWorkspace(ws);
+            setViewRange({ startMs: 0, endMs: Math.max(1000, ws.durationMs ?? 1000) });
+            playheadMsRef.current = 0;
+            setActiveTab("listen");
+          }}
+        />
+      )}
+
+      {activeTab === "library" && (
+        <LibraryPanel
+          onOpenFromPlaylist={(path) => {
+            void openPath(path);
+          }}
+        />
+      )}
+
+      {activeTab === "settings" && (
+        <SettingsPanel bindings={bindings} onChangeBindings={handleChangeBindings} />
+      )}
+
+      {activeTab === "listen" &&
+        (workspace === null ? (
+          <section className="flex flex-1 flex-col items-center justify-center gap-4 rounded-lg border border-dashed border-zinc-800 bg-zinc-900/40 p-10 text-center">
+            <p className="text-sm text-zinc-300">{t("player.emptyHint")}</p>
+            <div className="grid max-w-2xl gap-3 text-left text-xs text-zinc-400 sm:grid-cols-3">
+              <div className="rounded border border-zinc-800 bg-zinc-950/60 p-3">
+                <div className="mb-1 font-semibold text-sky-400">{t("onboarding.step1Title")}</div>
+                <p>{t("onboarding.step1Desc")}</p>
+              </div>
+              <div className="rounded border border-zinc-800 bg-zinc-950/60 p-3">
+                <div className="mb-1 font-semibold text-emerald-400">{t("onboarding.step2Title")}</div>
+                <p>{t("onboarding.step2Desc")}</p>
+              </div>
+              <div className="rounded border border-zinc-800 bg-zinc-950/60 p-3">
+                <div className="mb-1 font-semibold text-amber-400">{t("onboarding.step3Title")}</div>
+                <p>{t("onboarding.step3Desc")}</p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                void commands.pickMediaFile().then((picked) => {
+                  if (picked !== null) {
+                    setMediaPath(picked);
+                    void openPath(picked);
+                  }
+                });
+              }}
+              className="rounded-md bg-sky-600 px-4 py-2 text-sm font-medium text-white hover:bg-sky-500"
+            >
+              {t("player.browseMedia")}
+            </button>
+          </section>
+        ) : (
+          <>
+            <section className="rounded-lg border border-zinc-800 bg-zinc-900/70 p-3">
+              <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-xs text-zinc-400">
+                <span className="font-medium text-zinc-200">{workspace.title}</span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void commands.addPlaylistEntry(mediaPath);
+                    }}
+                    className="rounded border border-zinc-700 px-2 py-0.5 hover:bg-zinc-800"
+                  >
+                    {t("player.addToPlaylist")}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      zoom(0.5);
+                    }}
+                    className="rounded border border-zinc-700 px-2 py-0.5 hover:bg-zinc-800"
+                  >
+                    {t("player.zoomIn")}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      zoom(2.0);
+                    }}
+                    className="rounded border border-zinc-700 px-2 py-0.5 hover:bg-zinc-800"
+                  >
+                    {t("player.zoomOut")}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setViewRange({ startMs: 0, endMs: workspace.durationMs ?? 1000 });
+                    }}
+                    className="rounded border border-zinc-700 px-2 py-0.5 hover:bg-zinc-800"
+                  >
+                    {t("player.zoomReset")}
+                  </button>
+                  <button
+                  type="button"
+                  onClick={() => {
+                    setLookupQuery((q) => (q === null ? "" : null));
+                  }}
+                  className="rounded border border-zinc-700 px-2.5 py-1 text-zinc-200 hover:bg-zinc-800"
+                >
+                  {t("dict.toggle")}
+                </button>
+              </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setLookupQuery((q) => (q === null ? "" : null));
+                  }}
+                  className="rounded border border-zinc-700 px-2.5 py-1 text-zinc-200 hover:bg-zinc-800"
+                >
+                  {t("dict.toggle")}
+                </button>
+              </div>
+
+              <WaveformCanvas
+                mediaHash={workspace.quickHash}
+                sampleRate={workspace.sampleRate}
+                durationMs={workspace.durationMs ?? 0}
+                viewStartMs={viewRange.startMs}
+                viewEndMs={viewRange.endMs}
+                segments={waveformSegments}
+                activeRegion={
+                  playback?.region
+                    ? {
+                        fromMs: playback.region.fromMs ?? 0,
+                        toMs: playback.region.toMs ?? 0,
+                      }
+                    : null
+                }
+                playheadMsRef={playheadMsRef}
+                isPlaying={playback?.isPlaying ?? false}
+                playbackRate={playback?.rate ?? 1}
+                onSegmentClick={handleSegmentClick}
+              />
+            </section>
+
+            <section className="flex flex-wrap items-center gap-3 rounded-lg border border-zinc-800 bg-zinc-900/70 px-4 py-3 text-sm">
+              <button
+                type="button"
+                onClick={() => {
+                  void runRepeatAction("transport.toggle");
+                }}
+                className="rounded-md bg-emerald-600 px-3 py-1.5 font-medium text-white hover:bg-emerald-500"
+              >
+                {t("player.playPause")}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  void runRepeatAction("repeat.key1");
+                }}
+                className="rounded-md border border-zinc-700 px-3 py-1.5 hover:bg-zinc-800"
+              >
+                {t("player.prevSegment")}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  void runRepeatAction("repeat.key2");
+                }}
+                className="rounded-md border border-zinc-700 px-3 py-1.5 hover:bg-zinc-800"
+              >
+                {t("player.nextSegment")}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  void runRepeatAction("seek.regionStart");
+                }}
+                className="rounded-md border border-zinc-700 px-3 py-1.5 hover:bg-zinc-800"
+              >
+                {t("player.regionStart")}
+              </button>
+
+              <label className="flex items-center gap-2 text-xs text-zinc-300">
+                <span>{t("player.modeLabel")}</span>
+                <select
+                  value={playback?.repeatMode ?? "marked"}
+                  onChange={(e) => {
+                    void commands.setRepeatMode(e.target.value).then(applyPlayback);
+                  }}
+                  className="rounded border border-zinc-700 bg-zinc-950 px-2 py-1 text-zinc-100"
+                >
+                  <option value="marked">{t("player.modes.marked")}</option>
+                  <option value="oneKey">{t("player.modes.oneKey")}</option>
+                  <option value="twoKey">{t("player.modes.twoKey")}</option>
+                  <option value="continuous">{t("player.modes.continuous")}</option>
+                </select>
+              </label>
+
+              <label className="flex items-center gap-2 text-xs text-zinc-300">
+                <span>
+                  {t("player.rateLabel")}: {(playback?.rate ?? 1).toFixed(2)}x
+                </span>
+                <input
+                  type="range"
+                  min={0.3}
+                  max={3.0}
+                  step={0.05}
+                  value={playback?.rate ?? 1}
+                  onChange={(e) => {
+                    const val = Number(e.target.value);
+                    void commands.setPlaybackRate(val).then((r) => {
+                      if (r !== null) setPlayback((p) => (p ? { ...p, rate: r } : p));
+                    });
+                  }}
+                />
+              </label>
+
+              <label className="flex items-center gap-2 text-xs text-zinc-300">
+                <span>
+                  {t("player.volumeLabel")}: {Math.round((playback?.volume ?? 1) * 100)}%
+                </span>
+                <input
+                  type="range"
+                  min={0}
+                  max={2}
+                  step={0.05}
+                  value={playback?.volume ?? 1}
+                  onChange={(e) => {
+                    const val = Number(e.target.value);
+                    void commands.setPlaybackVolume(val).then((v) => {
+                      if (v !== null) setPlayback((p) => (p ? { ...p, volume: v } : p));
+                    });
+                  }}
+                />
+              </label>
+            </section>
+
+            <section className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-zinc-800 bg-zinc-900/50 px-4 py-2 text-xs">
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    void commands.splitSegmentAt(playheadMsRef.current).then(updateSegments);
+                  }}
+                  className="rounded border border-zinc-700 px-2.5 py-1 hover:bg-zinc-800"
+                >
+                  {t("player.splitAtPlayhead")}
+                </button>
+                <button
+                  type="button"
+                  disabled={activeSegmentId === null}
+                  onClick={() => {
+                    if (activeSegmentId !== null) {
+                      void commands.mergeNextSegment(activeSegmentId).then(updateSegments);
+                    }
+                  }}
+                  className="rounded border border-zinc-700 px-2.5 py-1 hover:bg-zinc-800 disabled:opacity-40"
+                >
+                  {t("player.mergeNext")}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    void commands.undoSegmentEdit().then(updateSegments);
+                  }}
+                  className="rounded border border-zinc-700 px-2.5 py-1 hover:bg-zinc-800"
+                >
+                  {t("player.undo")}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    void commands.redoSegmentEdit().then(updateSegments);
+                  }}
+                  className="rounded border border-zinc-700 px-2.5 py-1 hover:bg-zinc-800"
+                >
+                  {t("player.redo")}
+                </button>
+                <button
+                  type="button"
+                  disabled={activeSegment === null}
+                  onClick={() => {
+                    if (activeSegment !== null) {
+                      void commands.starHardSentence(activeSegment.id, activeSegment.text);
+                    }
+                  }}
+                  className="rounded border border-amber-700/70 px-2.5 py-1 text-amber-300 hover:bg-amber-950/40 disabled:opacity-40"
+                >
+                  {t("player.starSentence")}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowSegPanel((v) => !v);
+                  }}
+                  className="rounded border border-sky-700/70 px-2.5 py-1 text-sky-300 hover:bg-sky-950/40"
+                >
+                  {t("segmentPanel.toggle")}
+                </button>
+                <button
+                  type="button"
+                  disabled={transcribing}
+                  onClick={() => {
+                    setTranscribing(true);
+                    setAsrProgress(null);
+                    setErrorMsg(null);
+                    void commands
+                      .transcribeMedia(null)
+                      .then((segs) => {
+                        updateSegments(segs);
+                        void commands.pollPlayback().then((snap) => {
+                          if (snap !== null) applyPlayback(snap);
+                        });
+                      })
+                      .catch((err: unknown) => {
+                        setErrorMsg(formatIpcError(err));
+                      })
+                      .finally(() => {
+                        setTranscribing(false);
+                      });
+                  }}
+                  className="rounded border border-emerald-700/70 px-2.5 py-1 text-emerald-300 hover:bg-emerald-950/40 disabled:opacity-40"
+                >
+                  {transcribing ? t("player.transcribing") : t("player.transcribeSync")}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowAlignPanel((v) => !v);
+                  }}
+                  className="rounded border border-violet-700/70 px-2.5 py-1 text-violet-300 hover:bg-violet-950/40"
+                >
+                  {t("player.alignToggle")}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setLookupQuery((q) => (q === null ? "" : null));
+                  }}
+                  className="rounded border border-zinc-700 px-2.5 py-1 text-zinc-200 hover:bg-zinc-800"
+                >
+                  {t("dict.toggle")}
+                </button>
+              </div>
+
+              <div className="flex items-center gap-1">
+                <span className="text-zinc-500">{t("player.bookmarks")}:</span>
+                {[1, 2, 3, 4, 5].map((slot) => {
+                  const saved = bookmarks.some((b) => b.slot === slot);
+                  return (
+                    <button
+                      key={slot}
+                      type="button"
+                      onClick={() => {
+                        void commands
+                          .toggleBookmark(slot, playheadMsRef.current)
+                          .then(setBookmarks);
+                      }}
+                      className={`h-6 w-6 rounded border text-center ${
+                        saved
+                          ? "border-emerald-500 bg-emerald-950/60 text-emerald-300"
+                          : "border-zinc-700 text-zinc-400 hover:bg-zinc-800"
+                      }`}
+                    >
+                      {slot}
+                    </button>
+                  );
+                })}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setLookupQuery((q) => (q === null ? "" : null));
+                  }}
+                  className="rounded border border-zinc-700 px-2.5 py-1 text-zinc-200 hover:bg-zinc-800"
+                >
+                  {t("dict.toggle")}
+                </button>
+              </div>
+            </section>
+
+            {showSegPanel && (
+              <section className="flex flex-wrap items-center gap-4 rounded-lg border border-sky-900/60 bg-zinc-900/80 p-4 text-xs">
+                <label className="flex flex-col gap-1">
+                  <span>
+                    {t("segmentPanel.noiseThreshold")}: {noiseThreshold}
+                  </span>
+                  <input
+                    type="range"
+                    min={500}
+                    max={15000}
+                    step={100}
+                    value={noiseThreshold}
+                    onChange={(e) => {
+                      setNoiseThreshold(Number(e.target.value));
+                    }}
+                  />
+                </label>
+                <label className="flex flex-col gap-1">
+                  <span>
+                    {t("segmentPanel.minPauseMs")}: {minPauseMs}
+                  </span>
+                  <input
+                    type="range"
+                    min={50}
+                    max={3000}
+                    step={50}
+                    value={minPauseMs}
+                    onChange={(e) => {
+                      setMinPauseMs(Number(e.target.value));
+                    }}
+                  />
+                </label>
+                <label className="flex flex-col gap-1">
+                  <span>
+                    {t("segmentPanel.minSegmentMs")}: {minSegmentMs}
+                  </span>
+                  <input
+                    type="range"
+                    min={200}
+                    max={10000}
+                    step={100}
+                    value={minSegmentMs}
+                    onChange={(e) => {
+                      setMinSegmentMs(Number(e.target.value));
+                    }}
+                  />
+                </label>
+                <label className="flex flex-col gap-1">
+                  <span>
+                    {t("segmentPanel.allowedBursts")}: {allowedBursts}
+                  </span>
+                  <input
+                    type="range"
+                    min={0}
+                    max={10}
+                    step={1}
+                    value={allowedBursts}
+                    onChange={(e) => {
+                      setAllowedBursts(Number(e.target.value));
+                    }}
+                  />
+                </label>
+                <label className="flex items-center gap-1.5">
+                  <input
+                    type="checkbox"
+                    checked={trimSilence}
+                    onChange={(e) => {
+                      setTrimSilence(e.target.checked);
+                    }}
+                  />
+                  <span>{t("segmentPanel.trimSilence")}</span>
+                </label>
+                <button
+                  type="button"
+                  onClick={() => {
+                    void commands
+                      .previewAutoSegment(
+                        noiseThreshold,
+                        minPauseMs,
+                        minSegmentMs,
+                        allowedBursts,
+                        trimSilence,
+                      )
+                      .then((res) => {
+                        setPreviewCount(res.length);
+                      });
+                  }}
+                  className="rounded border border-zinc-700 px-3 py-1.5 hover:bg-zinc-800"
+                >
+                  {t("segmentPanel.preview")}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    void commands
+                      .applyAutoSegment(
+                        noiseThreshold,
+                        minPauseMs,
+                        minSegmentMs,
+                        allowedBursts,
+                        trimSilence,
+                      )
+                      .then(updateSegments);
+                  }}
+                  className="rounded bg-sky-600 px-3 py-1.5 font-medium text-white hover:bg-sky-500"
+                >
+                  {t("segmentPanel.apply")}
+                </button>
+                {previewCount !== null && (
+                  <span className="text-sky-300">
+                    {t("segmentPanel.previewResult", { count: previewCount })}
+                  </span>
+                )}
+              </section>
+            )}
+
+            {showAlignPanel && (
+              <section className="flex flex-col gap-3 rounded-lg border border-violet-800/70 bg-zinc-900/70 p-4 text-xs">
+                <span className="font-semibold text-violet-300">{t("player.alignTitle")}</span>
+                <textarea
+                  rows={4}
+                  value={alignText}
+                  onChange={(e) => {
+                    setAlignText(e.target.value);
+                  }}
+                  placeholder={t("player.alignPlaceholder")}
+                  className="w-full rounded border border-zinc-700 bg-zinc-950 p-2.5 text-sm text-zinc-100 placeholder:text-zinc-500 focus:border-violet-500 focus:outline-none"
+                />
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={alignText.trim().length === 0}
+                    onClick={() => {
+                      setErrorMsg(null);
+                      void commands
+                        .alignTranscript(alignText)
+                        .then((segs) => {
+                          updateSegments(segs);
+                          setShowAlignPanel(false);
+                          void commands.pollPlayback().then((snap) => {
+                            if (snap !== null) applyPlayback(snap);
+                          });
+                        })
+                        .catch((err: unknown) => {
+                          setErrorMsg(formatIpcError(err));
+                        });
+                    }}
+                    className="rounded bg-violet-600 px-3 py-1.5 font-medium text-white hover:bg-violet-500 disabled:opacity-40"
+                  >
+                    {t("player.alignApply")}
+                  </button>
+                </div>
+              </section>
+            )}
+
+            <section className="flex-1 rounded-lg border border-zinc-800 bg-zinc-900/50 p-3">
+              <h2 className="mb-2 text-xs font-semibold uppercase tracking-wider text-zinc-400">
+                {t("player.segmentsHeading")} ({workspace.segments.length})
+              </h2>
+              <ul className="flex max-h-80 flex-col gap-1 overflow-y-auto">
+                {workspace.segments.map((seg, idx) => {
+                  const isActive = seg.id === activeSegmentId;
+                  return (
+                    <li key={seg.id}>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void commands
+                            .clickWaveform(seg.startMs, "left", isActive, idx)
+                            .then(applyPlayback);
+                        }}
+                        className={`flex w-full items-baseline gap-3 rounded px-3 py-2 text-left text-sm transition ${
+                          isActive
+                            ? "border border-sky-700 bg-sky-950/60 text-sky-100"
+                            : "text-zinc-300 hover:bg-zinc-800/70"
+                        }`}
+                      >
+                        <span className="shrink-0 font-mono text-xs text-zinc-400">
+                          {formatMs(seg.startMs ?? 0)} – {formatMs(seg.endMs ?? 0)}
+                        </span>
+                        <span className="flex-1">
+                          {seg.text.length > 0
+                            ? seg.text.split(/(\s+)/).map((part, pIdx) => {
+                                const cleaned = part.replaceAll(/^[^\p{L}\p{N}']+|[^\p{L}\p{N}']+$/gu, "");
+                                if (cleaned.length === 0) {
+                                  return <span key={`${seg.id}-p-${String(pIdx)}`}>{part}</span>;
+                                }
+                                return (
+                                  <span
+                                    key={`${seg.id}-p-${String(pIdx)}`}
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      setLookupQuery(cleaned);
+                                    }}
+                                    className="cursor-pointer rounded px-0.5 hover:bg-sky-500/30 hover:text-sky-200"
+                                  >
+                                    {part}
+                                  </span>
+                                );
+                              })
+                            : t("player.noText")}
+                        </span>
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            </section>
+          </>
+        ))}
+    </main>
+  );
+}

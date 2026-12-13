@@ -1,0 +1,19 @@
+﻿[package]
+name = "el-courseware"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+el-model = { path = "../el-model" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+thiserror = "2"
+zip = { version = "2", default-features = false, features = ["deflate"] }
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true

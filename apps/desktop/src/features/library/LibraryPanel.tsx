@@ -1,0 +1,242 @@
+import { useEffect, useState } from "react";
+import { useTranslation } from "react-i18next";
+import {
+  commands,
+  type HardSentenceViewDto,
+  type PlaylistItemViewDto,
+  type StudyStatsViewDto,
+  type VocabViewDto,
+} from "../../bindings.js";
+
+interface LibraryPanelProps {
+  onOpenFromPlaylist: (path: string) => void;
+}
+
+export function LibraryPanel({ onOpenFromPlaylist }: LibraryPanelProps) {
+  const { t } = useTranslation();
+  const [playlist, setPlaylist] = useState<PlaylistItemViewDto[]>([]);
+  const [vocab, setVocab] = useState<VocabViewDto[]>([]);
+  const [hardSentences, setHardSentences] = useState<HardSentenceViewDto[]>([]);
+  const [stats, setStats] = useState<StudyStatsViewDto | null>(null);
+  const [word, setWord] = useState("");
+  const [context, setContext] = useState("");
+  const [drillIdx, setDrillIdx] = useState(0);
+  const [drillInput, setDrillInput] = useState("");
+  const [drillResult, setDrillResult] = useState<boolean | null>(null);
+
+  const todayStr = new Date().toISOString().slice(0, 10);
+
+  const speakWord = (text: string, rate = 0.95): void => {
+    if (typeof window === "undefined" || !("speechSynthesis" in window)) return;
+    window.speechSynthesis.cancel();
+    const utt = new SpeechSynthesisUtterance(text);
+    utt.lang = "en-US";
+    utt.rate = rate;
+    window.speechSynthesis.speak(utt);
+  };
+
+  useEffect(() => {
+    void commands.getPlaylistEntries().then(setPlaylist);
+    void commands.getVocabEntries().then(setVocab);
+    void commands.getHardSentences().then(setHardSentences);
+    void commands.getStudyStats(todayStr).then(setStats);
+  }, [todayStr]);
+
+  const handleAddVocab = (): void => {
+    const trimmed = word.trim();
+    if (trimmed.length === 0) return;
+    void commands.addVocabEntry(trimmed, trimmed.toLowerCase(), 1, context).then((list) => {
+      setVocab(list);
+      setWord("");
+      setContext("");
+    });
+  };
+
+  const handleCheckin = (): void => {
+    void commands.logStudyCheckin(todayStr, "listen", 300_000).then(setStats);
+  };
+
+  const drillPool = vocab.length > 0 ? vocab.map((v) => v.word) : ["echo", "intonation", "fluency", "dictation", "podcast"];
+  const activeDrillWord = drillPool[drillIdx % drillPool.length] ?? "echo";
+
+  return (
+    <div className="flex flex-col gap-4">
+      <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+      <section className="rounded-lg border border-zinc-800 bg-zinc-900/70 p-4">
+        <h2 className="mb-3 text-sm font-semibold text-zinc-200">{t("library.playlist")}</h2>
+        <ul className="flex max-h-56 flex-col gap-1 overflow-y-auto text-xs">
+          {playlist.map((item) => (
+            <li key={item.id}>
+              <button
+                type="button"
+                onClick={() => {
+                  onOpenFromPlaylist(item.path);
+                }}
+                className="w-full truncate rounded px-2 py-1.5 text-left text-zinc-300 hover:bg-zinc-800"
+              >
+                {item.path}
+              </button>
+            </li>
+          ))}
+        </ul>
+      </section>
+
+      <section className="rounded-lg border border-zinc-800 bg-zinc-900/70 p-4">
+        <h2 className="mb-3 text-sm font-semibold text-zinc-200">{t("library.studyStats")}</h2>
+        {stats !== null && (
+          <p className="mb-3 text-xs text-zinc-300">
+            {t("library.totalStudy", {
+              mins: Math.round((stats.totalActiveMs ?? 0) / 60_000),
+              days: stats.checkinDays,
+            })}{" "}
+            ·{" "}
+            <span className={stats.checkedInToday ? "text-emerald-400" : "text-zinc-500"}>
+              {stats.checkedInToday ? t("library.checkedIn") : t("library.notCheckedIn")}
+            </span>
+          </p>
+        )}
+        <button
+          type="button"
+          onClick={handleCheckin}
+          className="rounded-md bg-emerald-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-emerald-500"
+        >
+          {t("library.checkin")}
+        </button>
+      </section>
+
+      <section className="rounded-lg border border-zinc-800 bg-zinc-900/70 p-4">
+        <h2 className="mb-3 text-sm font-semibold text-zinc-200">{t("library.vocab")}</h2>
+        <div className="mb-3 flex gap-2">
+          <input
+            type="text"
+            value={word}
+            onChange={(e) => {
+              setWord(e.target.value);
+            }}
+            placeholder={t("library.wordPlaceholder")}
+            className="w-1/3 rounded border border-zinc-700 bg-zinc-950 px-2 py-1 text-xs text-zinc-100"
+          />
+          <input
+            type="text"
+            value={context}
+            onChange={(e) => {
+              setContext(e.target.value);
+            }}
+            placeholder={t("library.contextPlaceholder")}
+            className="flex-1 rounded border border-zinc-700 bg-zinc-950 px-2 py-1 text-xs text-zinc-100"
+          />
+          <button
+            type="button"
+            onClick={handleAddVocab}
+            className="rounded bg-sky-600 px-2.5 py-1 text-xs text-white hover:bg-sky-500"
+          >
+            {t("library.addVocab")}
+          </button>
+        </div>
+        <ul className="flex max-h-48 flex-col gap-1 overflow-y-auto text-xs">
+          {vocab.map((v) => (
+            <li key={v.id} className="flex items-center justify-between gap-2 rounded bg-zinc-950/60 px-2 py-1">
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    speakWord(v.word);
+                  }}
+                  className="rounded border border-zinc-700 px-1.5 py-0.5 text-[10px] text-sky-300 hover:bg-zinc-800"
+                >
+                  {t("library.speak")}
+                </button>
+                <span className="font-medium text-zinc-200">{v.word}</span>
+              </div>
+              <span className="truncate text-zinc-400">{v.contextJson}</span>
+            </li>
+          ))}
+        </ul>
+      </section>
+
+      <section className="rounded-lg border border-zinc-800 bg-zinc-900/70 p-4">
+        <h2 className="mb-3 text-sm font-semibold text-zinc-200">{t("library.hardSentences")}</h2>
+        <ul className="flex max-h-56 flex-col gap-1 overflow-y-auto text-xs">
+          {hardSentences.map((h) => (
+            <li key={h.id} className="rounded bg-zinc-950/60 px-2 py-1.5 text-zinc-300">
+              {h.snapshotText}
+            </li>
+          ))}
+        </ul>
+      </section>
+      </div>
+
+      {/* Word Pronunciation & Spelling Drill (T-507) */}
+      <section className="flex flex-col gap-3 rounded-lg border border-zinc-800 bg-zinc-900/70 p-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="text-sm font-semibold text-zinc-200">{t("library.drillTitle")}</h2>
+          <div className="flex items-center gap-2 text-xs">
+            <button
+              type="button"
+              onClick={() => {
+                speakWord(activeDrillWord, 0.95);
+              }}
+              className="rounded bg-sky-600 px-3 py-1 text-white hover:bg-sky-500"
+            >
+              {t("library.drillPlay")}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                speakWord(activeDrillWord, 0.65);
+              }}
+              className="rounded border border-zinc-700 px-2.5 py-1 text-zinc-200 hover:bg-zinc-800"
+            >
+              {t("library.drillSlow")}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setDrillIdx((i) => i + 1);
+                setDrillInput("");
+                setDrillResult(null);
+              }}
+              className="rounded border border-zinc-700 px-2.5 py-1 text-zinc-200 hover:bg-zinc-800"
+            >
+              {t("library.drillNext")}
+            </button>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          <input
+            type="text"
+            value={drillInput}
+            onChange={(e) => {
+              setDrillInput(e.target.value);
+              setDrillResult(null);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") {
+                setDrillResult(drillInput.trim().toLowerCase() === activeDrillWord.toLowerCase());
+              }
+            }}
+            placeholder={t("library.drillPlaceholder")}
+            className="w-64 rounded border border-zinc-700 bg-zinc-950 px-3 py-1.5 text-zinc-100"
+          />
+          <button
+            type="button"
+            onClick={() => {
+              setDrillResult(drillInput.trim().toLowerCase() === activeDrillWord.toLowerCase());
+            }}
+            className="rounded bg-emerald-600 px-3 py-1.5 font-medium text-white hover:bg-emerald-500"
+          >
+            {t("dictation.check")}
+          </button>
+          {drillResult !== null && (
+            <span className={drillResult ? "font-semibold text-emerald-400" : "text-rose-400"}>
+              {drillResult
+                ? t("library.drillOk")
+                : t("library.drillFail", { answer: activeDrillWord })}
+            </span>
+          )}
+        </div>
+      </section>
+    </div>
+  );
+}

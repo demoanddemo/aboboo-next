@@ -1,0 +1,267 @@
+import { useEffect, useState } from "react";
+import { useTranslation } from "react-i18next";
+import { commands, type DictationCheckDto, type SegmentViewDto } from "../../bindings.js";
+
+interface DictationPanelProps {
+  activeSegment: SegmentViewDto | null;
+  segments: SegmentViewDto[];
+  onReplay: () => void;
+  onPrevSegment: () => void;
+  onNextSegment: () => void;
+  onContinuousMode: () => void;
+}
+
+type DictationMode = "sentence" | "free";
+
+export function DictationPanel({
+  activeSegment,
+  segments,
+  onReplay,
+  onPrevSegment,
+  onNextSegment,
+  onContinuousMode,
+}: DictationPanelProps) {
+  const { t } = useTranslation();
+  const [mode, setMode] = useState<DictationMode>("sentence");
+  const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const [freeInput, setFreeInput] = useState("");
+  const [liveCheck, setLiveCheck] = useState(true);
+  const [showRef, setShowRef] = useState(false);
+  const [result, setResult] = useState<DictationCheckDto | null>(null);
+
+  const segId = activeSegment?.id ?? "";
+  const input = drafts[segId] ?? "";
+  const fullRefText = segments
+    .map((s) => s.text.trim())
+    .filter((s) => s.length > 0)
+    .join(" ");
+
+  useEffect(() => {
+    setResult(null);
+  }, [segId, mode]);
+
+  useEffect(() => {
+    if (!liveCheck || mode !== "sentence" || activeSegment === null) return;
+    if (input.trim().length === 0) {
+      setResult(null);
+      return;
+    }
+    let cancelled = false;
+    void commands.checkDictationSentence(activeSegment.text, input, "en").then((res) => {
+      if (!cancelled) setResult(res);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [liveCheck, mode, activeSegment, input]);
+
+  if (activeSegment === null) {
+    return (
+      <section className="rounded-lg border border-dashed border-zinc-800 bg-zinc-900/40 p-8 text-center text-sm text-zinc-400">
+        {t("dictation.noSegment")}
+      </section>
+    );
+  }
+
+  const handleCheck = (): void => {
+    const refText = mode === "sentence" ? activeSegment.text : fullRefText;
+    const typed = mode === "sentence" ? input : freeInput;
+    void commands.checkDictationSentence(refText, typed, "en").then(setResult);
+  };
+
+  return (
+    <section className="flex flex-col gap-4 rounded-lg border border-zinc-800 bg-zinc-900/70 p-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <h2 className="text-sm font-semibold text-zinc-200">{t("dictation.title")}</h2>
+          <div className="flex items-center gap-1 rounded border border-zinc-800 bg-zinc-950 p-0.5 text-xs">
+            <button
+              type="button"
+              onClick={() => {
+                setMode("sentence");
+              }}
+              className={`rounded px-2.5 py-1 ${
+                mode === "sentence" ? "bg-sky-600 text-white" : "text-zinc-400 hover:text-zinc-200"
+              }`}
+            >
+              {t("dictation.sentenceMode")}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setMode("free");
+              }}
+              className={`rounded px-2.5 py-1 ${
+                mode === "free" ? "bg-sky-600 text-white" : "text-zinc-400 hover:text-zinc-200"
+              }`}
+            >
+              {t("dictation.freeMode")}
+            </button>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          {mode === "sentence" ? (
+            <>
+              <button
+                type="button"
+                onClick={onPrevSegment}
+                className="rounded border border-zinc-700 px-2.5 py-1 text-zinc-200 hover:bg-zinc-800"
+              >
+                {t("player.prevSegment")}
+              </button>
+              <button
+                type="button"
+                onClick={onNextSegment}
+                className="rounded border border-zinc-700 px-2.5 py-1 text-zinc-200 hover:bg-zinc-800"
+              >
+                {t("player.nextSegment")}
+              </button>
+            </>
+          ) : (
+            <button
+              type="button"
+              onClick={onContinuousMode}
+              className="rounded border border-zinc-700 px-2.5 py-1 text-zinc-200 hover:bg-zinc-800"
+            >
+              {t("dictation.continuousPlay")}
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={onReplay}
+            className="rounded border border-zinc-700 px-3 py-1 text-zinc-200 hover:bg-zinc-800"
+          >
+            {t("player.playPause")}
+          </button>
+        </div>
+      </div>
+
+      {mode === "sentence" && (
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-zinc-400">
+          <div className="flex items-center gap-4">
+            <label className="flex cursor-pointer items-center gap-1.5">
+              <input
+                type="checkbox"
+                checked={liveCheck}
+                onChange={(e) => {
+                  setLiveCheck(e.target.checked);
+                }}
+              />
+              {t("dictation.liveCheck")}
+            </label>
+            <label className="flex cursor-pointer items-center gap-1.5">
+              <input
+                type="checkbox"
+                checked={showRef}
+                onChange={(e) => {
+                  setShowRef(e.target.checked);
+                }}
+              />
+              {t("dictation.showRef")}
+            </label>
+          </div>
+          <span>
+            {activeSegment.text.length > 0 && showRef ? activeSegment.text : ""}
+          </span>
+        </div>
+      )}
+
+      <textarea
+        rows={mode === "sentence" ? 3 : 8}
+        value={mode === "sentence" ? input : freeInput}
+        onChange={(e) => {
+          const val = e.target.value;
+          if (mode === "sentence") {
+            setDrafts((prev) => ({ ...prev, [segId]: val }));
+          } else {
+            setFreeInput(val);
+          }
+        }}
+        onKeyDown={(e) => {
+          if (e.ctrlKey && e.key === "Enter") {
+            e.preventDefault();
+            handleCheck();
+          }
+        }}
+        placeholder={
+          mode === "sentence" ? t("dictation.inputPlaceholder") : t("dictation.freePlaceholder")
+        }
+        className="w-full rounded-md border border-zinc-700 bg-zinc-950 p-3 text-sm text-zinc-100 placeholder:text-zinc-500 focus:border-sky-500 focus:outline-none"
+      />
+
+      <div className="flex items-center gap-3">
+        <button
+          type="button"
+          onClick={handleCheck}
+          className="rounded-md bg-sky-600 px-4 py-1.5 text-sm font-medium text-white hover:bg-sky-500"
+        >
+          {mode === "sentence" ? t("dictation.check") : t("dictation.checkFull")}
+        </button>
+        {result !== null && (
+          <span className="text-sm font-semibold text-emerald-400">
+            {t("dictation.score", { score: result.score })}
+          </span>
+        )}
+      </div>
+
+      {result !== null && (
+        <div className="flex flex-col gap-2 rounded-md border border-zinc-800 bg-zinc-950/70 p-3">
+          <p className="text-xs text-zinc-400">
+            {t("dictation.stats", {
+              n: result.n,
+              c: result.c,
+              s: result.s,
+              d: result.d,
+              i: result.i,
+            })}
+          </p>
+          <div className="flex flex-wrap gap-1.5 text-sm leading-relaxed">
+            {result.items.map((item, idx) => {
+              if (item.status === "correct") {
+                return (
+                  <span key={`${item.reference}-${String(idx)}`} className="text-zinc-100">
+                    {item.reference}
+                  </span>
+                );
+              }
+              if (item.status === "missing") {
+                return (
+                  <span
+                    key={`${item.reference}-${String(idx)}`}
+                    className="rounded bg-zinc-800 px-1 text-zinc-400"
+                  >
+                    [{item.reference}]
+                  </span>
+                );
+              }
+              if (item.status === "spelling") {
+                return (
+                  <span
+                    key={`${item.reference}-${String(idx)}`}
+                    title={item.reference}
+                    className="text-amber-400 underline decoration-wavy"
+                  >
+                    {item.typed ?? item.reference}
+                  </span>
+                );
+              }
+              return (
+                <span key={`${item.reference}-${String(idx)}`} className="inline-flex gap-1">
+                  <span className="text-rose-400 line-through">{item.typed ?? ""}</span>
+                  <span className="text-emerald-300">{item.reference}</span>
+                </span>
+              );
+            })}
+          </div>
+          {result.extras.length > 0 && (
+            <p className="text-xs text-zinc-500">
+              {t("dictation.extras")}:{" "}
+              <span className="line-through">{result.extras.join(" ")}</span>
+            </p>
+          )}
+        </div>
+      )}
+    </section>
+  );
+}

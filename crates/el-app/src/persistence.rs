@@ -1,0 +1,338 @@
+//! SQLite persistence helpers for workspaces, segments, playback state, and edit logs (`T-109`, `T-203`).
+
+use el_model::{EditOp, Ms, Segment, SegmentId, SegmentList};
+use el_repeat::{RepeatMode, RepeatState};
+use el_storage::Storage;
+use rusqlite::{params, OptionalExtension};
+use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
+use ulid::Ulid;
+
+use crate::AppServiceError;
+
+const MAX_EDIT_LOG_STEPS: i64 = 200;
+
+/// Resumed playback parameters loaded from `playback_state`.
+#[derive(Debug, Clone)]
+pub struct PlaybackResume {
+    pub pos_ms: Ms,
+    pub segment_id: Option<SegmentId>,
+    pub repeat_mode: RepeatMode,
+    pub rate: f32,
+    pub volume: f32,
+}
+
+pub struct LoadedWorkspace {
+    pub workspace_id: String,
+    pub segments: Option<SegmentList>,
+    pub resume: Option<PlaybackResume>,
+    pub undo_stack: Vec<EditOp>,
+}
+
+fn now_epoch_secs() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0_i64, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
+}
+
+pub fn load_or_create_workspace(
+    storage: &Storage,
+    quick_hash: &str,
+    media_path: &Path,
+    duration_ms: Ms,
+    title: &str,
+) -> Result<LoadedWorkspace, AppServiceError> {
+    let conn = storage.conn();
+    let now = now_epoch_secs();
+    let file_size =
+        std::fs::metadata(media_path).map_or(0_i64, |m| i64::try_from(m.len()).unwrap_or(i64::MAX));
+    let path_str = media_path.to_string_lossy().to_string();
+
+    let existing_media_id: Option<String> = conn
+        .query_row(
+            "SELECT id FROM media_file WHERE quick_hash = ?1",
+            [quick_hash],
+            |row| row.get(0),
+        )
+        .optional()?;
+
+    let media_id = if let Some(id) = existing_media_id {
+        conn.execute(
+            "UPDATE media_file SET path = ?1, last_opened_at = ?2 WHERE id = ?3",
+            params![path_str, now, id],
+        )?;
+        id
+    } else {
+        let id = Ulid::new().to_string();
+        conn.execute(
+            "INSERT INTO media_file (id, quick_hash, path, size, duration_ms, kind, last_opened_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, 'audio', ?6)",
+            params![id, quick_hash, path_str, file_size, duration_ms.0, now],
+        )?;
+        id
+    };
+
+    let existing_ws_id: Option<String> = conn
+        .query_row(
+            "SELECT id FROM workspace WHERE media_id = ?1 LIMIT 1",
+            [&media_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+
+    let workspace_id = if let Some(ws_id) = existing_ws_id {
+        conn.execute(
+            "UPDATE workspace SET updated_at = ?1 WHERE id = ?2",
+            params![now, ws_id],
+        )?;
+        ws_id
+    } else {
+        let ws_id = Ulid::new().to_string();
+        conn.execute(
+            "INSERT INTO workspace (id, media_id, title, language, updated_at)
+             VALUES (?1, ?2, ?3, 'en', ?4)",
+            params![ws_id, media_id, title, now],
+        )?;
+        return Ok(LoadedWorkspace {
+            workspace_id: ws_id,
+            segments: None,
+            resume: None,
+            undo_stack: Vec::new(),
+        });
+    };
+
+    let segments = load_segments(storage, &workspace_id, duration_ms)?;
+    let resume = load_playback_resume(storage, &workspace_id)?;
+    let undo_stack = load_edit_logs(storage, &workspace_id)?;
+
+    Ok(LoadedWorkspace {
+        workspace_id,
+        segments,
+        resume,
+        undo_stack,
+    })
+}
+
+fn load_segments(
+    storage: &Storage,
+    workspace_id: &str,
+    duration_ms: Ms,
+) -> Result<Option<SegmentList>, AppServiceError> {
+    let mut stmt = storage.conn().prepare(
+        "SELECT id, start_ms, end_ms, text, translation, note, speaker, selected, check_text, needs_text
+         FROM segment WHERE workspace_id = ?1 ORDER BY idx ASC",
+    )?;
+    let rows = stmt.query_map([workspace_id], |row| {
+        let id_str: String = row.get(0)?;
+        let start_ms: i64 = row.get(1)?;
+        let end_ms: i64 = row.get(2)?;
+        let text: String = row.get(3)?;
+        let translation: Option<String> = row.get(4)?;
+        let note: Option<String> = row.get(5)?;
+        let speaker: Option<String> = row.get(6)?;
+        let selected: i64 = row.get(7)?;
+        let check_text: i64 = row.get(8)?;
+        let needs_text: i64 = row.get(9)?;
+        Ok((
+            id_str,
+            start_ms,
+            end_ms,
+            text,
+            translation,
+            note,
+            speaker,
+            selected,
+            check_text,
+            needs_text,
+        ))
+    })?;
+
+    let mut segs = Vec::new();
+    for r in rows {
+        let (
+            id_str,
+            start_ms,
+            end_ms,
+            text,
+            translation,
+            note,
+            speaker,
+            selected,
+            check_text,
+            needs_text,
+        ) = r?;
+        let Ok(ulid) = Ulid::from_string(&id_str) else {
+            continue;
+        };
+        segs.push(Segment {
+            id: SegmentId(ulid),
+            origin: Vec::new(),
+            start: Ms(start_ms),
+            end: Ms(end_ms),
+            text,
+            translation: translation.unwrap_or_default(),
+            note: note.unwrap_or_default(),
+            speaker,
+            selected: selected != 0,
+            check_text: (check_text != 0).then(String::new),
+            needs_text: needs_text != 0,
+            words: Vec::new(),
+        });
+    }
+
+    if segs.is_empty() {
+        return Ok(None);
+    }
+
+    Ok(SegmentList::new(segs, duration_ms).ok())
+}
+
+pub fn save_segments(
+    storage: &mut Storage,
+    workspace_id: &str,
+    segments: &SegmentList,
+) -> Result<(), AppServiceError> {
+    let tx = storage.conn_mut().transaction()?;
+    tx.execute(
+        "DELETE FROM segment WHERE workspace_id = ?1",
+        [workspace_id],
+    )?;
+    {
+        let mut stmt = tx.prepare(
+            "INSERT INTO segment (id, workspace_id, idx, start_ms, end_ms, text, translation, note, speaker, selected, check_text, needs_text)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+        )?;
+        for (idx, seg) in segments.as_slice().iter().enumerate() {
+            stmt.execute(params![
+                seg.id.0.to_string(),
+                workspace_id,
+                i64::try_from(idx).unwrap_or(i64::MAX),
+                seg.start.0,
+                seg.end.0,
+                seg.text,
+                seg.translation,
+                seg.note,
+                seg.speaker,
+                i64::from(seg.selected),
+                i64::from(seg.check_text.is_some()),
+                i64::from(seg.needs_text),
+            ])?;
+        }
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+fn load_playback_resume(
+    storage: &Storage,
+    workspace_id: &str,
+) -> Result<Option<PlaybackResume>, AppServiceError> {
+    let row = storage
+        .conn()
+        .query_row(
+            "SELECT pos_ms, segment_id, repeat_mode, rate, volume FROM playback_state WHERE workspace_id = ?1",
+            [workspace_id],
+            |r| {
+                let pos_ms: i64 = r.get(0)?;
+                let seg_id: Option<String> = r.get(1)?;
+                let mode_str: String = r.get(2)?;
+                let rate: f64 = r.get(3)?;
+                let volume: f64 = r.get(4)?;
+                Ok((pos_ms, seg_id, mode_str, rate, volume))
+            },
+        )
+        .optional()?;
+
+    let Some((pos_ms, seg_id, mode_str, rate, volume)) = row else {
+        return Ok(None);
+    };
+
+    let repeat_mode = match mode_str.as_str() {
+        "oneKey" => RepeatMode::OneKey,
+        "twoKey" => RepeatMode::TwoKey,
+        "continuous" => RepeatMode::Continuous,
+        _ => RepeatMode::Marked,
+    };
+    let segment_id = seg_id
+        .and_then(|s| Ulid::from_string(&s).ok())
+        .map(SegmentId);
+
+    #[allow(clippy::cast_possible_truncation)]
+    Ok(Some(PlaybackResume {
+        pos_ms: Ms(pos_ms),
+        segment_id,
+        repeat_mode,
+        rate: rate as f32,
+        volume: volume as f32,
+    }))
+}
+
+pub fn save_playback_state(
+    storage: &Storage,
+    workspace_id: &str,
+    state: &RepeatState,
+    rate: f32,
+    volume: f32,
+) -> Result<(), AppServiceError> {
+    let mode_str = match state.mode {
+        RepeatMode::Marked => "marked",
+        RepeatMode::OneKey => "oneKey",
+        RepeatMode::TwoKey => "twoKey",
+        RepeatMode::Continuous => "continuous",
+    };
+    let seg_str = state.current_segment.map(|id| id.0.to_string());
+    storage.conn().execute(
+        "INSERT INTO playback_state (workspace_id, pos_ms, segment_id, repeat_mode, rate, volume)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+         ON CONFLICT(workspace_id) DO UPDATE SET
+           pos_ms = excluded.pos_ms,
+           segment_id = excluded.segment_id,
+           repeat_mode = excluded.repeat_mode,
+           rate = excluded.rate,
+           volume = excluded.volume",
+        params![
+            workspace_id,
+            state.pos.0,
+            seg_str,
+            mode_str,
+            f64::from(rate),
+            f64::from(volume),
+        ],
+    )?;
+    Ok(())
+}
+
+pub fn push_edit_log(
+    storage: &Storage,
+    workspace_id: &str,
+    op: &EditOp,
+) -> Result<(), AppServiceError> {
+    let op_json =
+        serde_json::to_string(op).map_err(|e| AppServiceError::Io(std::io::Error::other(e)))?;
+    let now = now_epoch_secs();
+    storage.conn().execute(
+        "INSERT INTO segment_edit_log (workspace_id, op_json, created_at) VALUES (?1, ?2, ?3)",
+        params![workspace_id, op_json, now],
+    )?;
+    storage.conn().execute(
+        "DELETE FROM segment_edit_log WHERE workspace_id = ?1 AND id NOT IN (
+            SELECT id FROM segment_edit_log WHERE workspace_id = ?1 ORDER BY id DESC LIMIT ?2
+        )",
+        params![workspace_id, MAX_EDIT_LOG_STEPS],
+    )?;
+    Ok(())
+}
+
+fn load_edit_logs(storage: &Storage, workspace_id: &str) -> Result<Vec<EditOp>, AppServiceError> {
+    let mut stmt = storage
+        .conn()
+        .prepare("SELECT op_json FROM segment_edit_log WHERE workspace_id = ?1 ORDER BY id ASC")?;
+    let rows = stmt.query_map([workspace_id], |row| row.get::<_, String>(0))?;
+    let mut ops = Vec::new();
+    for r in rows {
+        if let Ok(op) = serde_json::from_str::<EditOp>(&r?) {
+            ops.push(op);
+        }
+    }
+    Ok(ops)
+}

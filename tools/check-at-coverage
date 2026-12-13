@@ -1,0 +1,92 @@
+#!/usr/bin/env node
+/**
+ * tools/check-at-coverage (TESTING §2)
+ *
+ * Scans `docs/03-specs/SPEC-*.md` for `AT-<MODULE>-<NNN>` acceptance test IDs,
+ * scans `crates/`, `tools/`, `apps/`, `packages/`, and `docs/05-plan/manual-tests.md`
+ * for lowercase occurrences (`at_<module>_<nnn>`), and prints a coverage report.
+ *
+ * Pass `--strict` to exit with code 1 when uncovered AT IDs remain.
+ */
+
+import fs from "node:fs";
+import path from "node:path";
+
+const ROOT = process.cwd();
+const STRICT = process.argv.includes("--strict");
+
+const SPEC_DIR = path.join(ROOT, "docs", "03-specs");
+const MANUAL_TESTS = path.join(ROOT, "docs", "05-plan", "manual-tests.md");
+const SEARCH_DIRS = [
+  path.join(ROOT, "crates"),
+  path.join(ROOT, "tools"),
+  path.join(ROOT, "apps"),
+  path.join(ROOT, "packages"),
+];
+
+const AT_SPEC_RE = /\bAT-([A-Z]+)-(\d{3})\b/g;
+
+function walkFiles(dir, out = []) {
+  if (!fs.existsSync(dir)) return out;
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (entry.name === "node_modules" || entry.name === "target" || entry.name === "dist") {
+      continue;
+    }
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      walkFiles(full, out);
+    } else if (/\.(rs|ts|tsx|js|mjs|md)$/i.test(entry.name)) {
+      out.push(full);
+    }
+  }
+  return out;
+}
+
+function collectSpecAtIds() {
+  const ids = new Map();
+  if (!fs.existsSync(SPEC_DIR)) return ids;
+  for (const file of walkFiles(SPEC_DIR)) {
+    const content = fs.readFileSync(file, "utf8");
+    for (const match of content.matchAll(AT_SPEC_RE)) {
+      const id = `AT-${match[1]}-${match[2]}`;
+      if (!ids.has(id)) {
+        ids.set(id, path.relative(ROOT, file));
+      }
+    }
+  }
+  return ids;
+}
+
+function collectCoveredIds() {
+  const covered = new Set();
+  const files = [...SEARCH_DIRS.flatMap((d) => walkFiles(d))];
+  if (fs.existsSync(MANUAL_TESTS)) {
+    files.push(MANUAL_TESTS);
+  }
+
+  for (const file of files) {
+    const content = fs.readFileSync(file, "utf8").toLowerCase();
+    for (const match of content.matchAll(/\bat[_-]([a-z]+)[_-](\d{3})\b/g)) {
+      covered.add(`AT-${match[1].toUpperCase()}-${match[2]}`);
+    }
+  }
+  return covered;
+}
+
+const specIds = collectSpecAtIds();
+const coveredIds = collectCoveredIds();
+
+const sorted = [...specIds.keys()].sort();
+const uncovered = sorted.filter((id) => !coveredIds.has(id));
+
+console.log(`AT Coverage: ${sorted.length - uncovered.length}/${sorted.length} covered`);
+if (uncovered.length > 0) {
+  console.log("\nUncovered AT IDs:");
+  for (const id of uncovered) {
+    console.log(`  - ${id} (${specIds.get(id)})`);
+  }
+}
+
+if (STRICT && uncovered.length > 0) {
+  process.exit(1);
+}

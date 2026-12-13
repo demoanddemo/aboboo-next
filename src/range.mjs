@@ -1,2 +1,0 @@
-export function normalizeRange(a,b,duration){if(![a,b,duration].every(Number.isFinite)||duration<=0)return [0,0];const clamp=x=>Math.max(0,Math.min(duration,x));return [clamp(Math.min(a,b)),clamp(Math.max(a,b))];}
-export function waveformPeaks(samples,bins){const result=new Float32Array(bins);for(let i=0;i<bins;i++){let p=0;for(let j=Math.floor(i*samples.length/bins);j<Math.floor((i+1)*samples.length/bins);j++)p=Math.max(p,Math.abs(samples[j]));result[i]=p;}return result;}

@@ -1,0 +1,27 @@
+{
+  "study": [
+    { "id": "transport.toggle", "keys": ["Tab", "Mod+P"], "inInput": true },
+    { "id": "repeat.cycleMode", "keys": ["Alt+F"], "inInput": true },
+    { "id": "rate.down", "keys": ["Mod+ArrowLeft"], "inInput": true },
+    { "id": "rate.up", "keys": ["Mod+ArrowRight"], "inInput": true },
+    { "id": "rate.toggle", "keys": ["Mod+N"], "inInput": true },
+    { "id": "seek.backSmall", "keys": ["Mod+-"], "inInput": true },
+    { "id": "seek.fwdSmall", "keys": ["Mod+="], "inInput": true },
+    { "id": "seek.backLarge", "keys": ["Mod+["], "inInput": true },
+    { "id": "seek.fwdLarge", "keys": ["Mod+]"], "inInput": true },
+    { "id": "text.toggleOriginal", "keys": ["F2"], "inInput": true },
+    { "id": "text.toggleTranslation", "keys": ["F3"], "inInput": true },
+    { "id": "segment.star", "keys": ["Mod+B"], "inInput": true },
+    { "id": "dict.open", "keys": ["F12"], "inInput": true },
+    { "id": "playlist.toggle", "keys": ["Mod+L"], "inInput": true }
+  ],
+  "listen": [
+    { "id": "repeat.key1", "keys": ["Esc"], "inInput": false },
+    { "id": "repeat.key2", "keys": ["`"], "inInput": false },
+    { "id": "segment.prev", "keys": ["PgUp"], "inInput": false },
+    { "id": "segment.next", "keys": ["PgDn"], "inInput": false },
+    { "id": "seek.regionStart", "keys": ["Home"], "inInput": false },
+    { "id": "seek.back", "keys": ["ArrowLeft"], "inInput": false },
+    { "id": "seek.fwd", "keys": ["ArrowRight"], "inInput": false }
+  ]
+}
