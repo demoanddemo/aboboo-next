@@ -469,7 +469,7 @@ export function App() {
             void runRepeatAction("transport.toggle");
           }}
           onPlayFromStart={() => {
-            void runRepeatAction("region.start");
+            void runRepeatAction("seek.regionStart");
           }}
         />
       )}
