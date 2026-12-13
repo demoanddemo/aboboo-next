@@ -458,14 +458,18 @@ export function App() {
           activeSegment={activeSegment}
           playbackRate={playback?.rate ?? 1}
           isPlaying={playback?.isPlaying ?? false}
+          playbackPhase={playback?.phase ?? "idle"}
           playheadMsRef={playheadMsRef}
           onRateChange={(val) => {
             void commands.setPlaybackRate(val).then((r) => {
               if (r !== null) setPlayback((p) => (p ? { ...p, rate: r } : p));
             });
           }}
-          onPlayReference={() => {
+          onTogglePlay={() => {
             void runRepeatAction("transport.toggle");
+          }}
+          onPlayFromStart={() => {
+            void runRepeatAction("region.start");
           }}
         />
       )}

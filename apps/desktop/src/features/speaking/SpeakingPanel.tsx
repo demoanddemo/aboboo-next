@@ -13,9 +13,11 @@ interface SpeakingPanelProps {
   activeSegment: SegmentViewDto | null;
   playbackRate: number;
   isPlaying: boolean;
+  playbackPhase: string;
   playheadMsRef: RefObject<number>;
   onRateChange: (rate: number) => void;
-  onPlayReference: () => void;
+  onTogglePlay: () => void;
+  onPlayFromStart: () => void;
 }
 
 function buildF0Path(contour: (number | null)[], width: number, height: number): string {
@@ -72,12 +74,15 @@ export function SpeakingPanel({
   activeSegment,
   playbackRate,
   isPlaying,
+  playbackPhase,
   playheadMsRef,
   onRateChange,
-  onPlayReference,
+  onTogglePlay,
+  onPlayFromStart,
 }: SpeakingPanelProps) {
   const { t } = useTranslation();
   const [recording, setRecording] = useState(false);
+  const [shadowing, setShadowing] = useState(false);
   const [level, setLevel] = useState(0);
   const [score, setScore] = useState<SpeakingScoreViewDto | null>(null);
   const [refWave, setRefWave] = useState<(number | null)[]>([]);
@@ -199,33 +204,58 @@ export function SpeakingPanel({
     );
   }
 
-  const handleStart = (): void => {
+  const handleStart = (withShadowing: boolean): void => {
     setErrMsg(null);
     setScore(null);
     setLiveWave([]);
+    setShadowing(withShadowing);
     void commands
       .startRecording()
       .then(() => {
         setRecording(true);
+        if (withShadowing) {
+          if (selectedWord !== null) {
+            void commands
+              .playRegion(selectedWord.startMs, selectedWord.endMs)
+              .catch((err: unknown) => {
+                setErrMsg(err instanceof Error ? err.message : String(err));
+              });
+          } else {
+            onPlayFromStart();
+          }
+        }
       })
       .catch((err: unknown) => {
+        setShadowing(false);
         setErrMsg(err instanceof Error ? err.message : String(err));
       });
   };
 
-  const handlePlayTarget = (): void => {
+  const handlePlayPause = (): void => {
+    if (isPlaying) {
+      onTogglePlay();
+      return;
+    }
+    if (playbackPhase === "pausedPlaying" || playbackPhase === "pausedAfterWait") {
+      onTogglePlay();
+      return;
+    }
     if (selectedWord !== null) {
       void commands.playRegion(selectedWord.startMs, selectedWord.endMs).catch((err: unknown) => {
         setErrMsg(err instanceof Error ? err.message : String(err));
       });
     } else {
-      onPlayReference();
+      onPlayFromStart();
     }
   };
 
   const handleStopAndScore = (): void => {
     setRecording(false);
+    setShadowing(false);
     setLevel(0);
+    if (isPlaying) {
+      onTogglePlay();
+    }
     void commands
       .stopRecordingAndScore(
         activeSegment.id,
@@ -237,6 +267,14 @@ export function SpeakingPanel({
         setErrMsg(err instanceof Error ? err.message : String(err));
       });
   };
+
+  const playBtnLabel = isPlaying
+    ? t("speaking.pauseReference")
+    : playbackPhase === "pausedPlaying" || playbackPhase === "pausedAfterWait"
+      ? t("speaking.resumeReference")
+      : selectedWord !== null
+        ? t("speaking.loopWord")
+        : t("speaking.playReference");
 
   return (
     <section className="flex flex-col gap-4 rounded-lg border border-zinc-800 bg-zinc-900/70 p-4">
@@ -270,7 +308,8 @@ export function SpeakingPanel({
             onClick={() => {
               setPimsleurActive((v) => {
                 const next = !v;
-                if (next) onPlayReference();
+                if (next) onPlayFromStart();
+                else if (isPlaying) onTogglePlay();
                 return next;
               });
             }}
@@ -284,19 +323,36 @@ export function SpeakingPanel({
           </button>
           <button
             type="button"
-            onClick={handlePlayTarget}
-            className="rounded border border-zinc-700 px-3 py-1 text-xs text-zinc-200 hover:bg-zinc-800"
+            onClick={handlePlayPause}
+            className={`rounded px-3 py-1 text-xs font-medium transition ${
+              isPlaying
+                ? "bg-amber-500/20 border border-amber-500/60 text-amber-300 hover:bg-amber-500/30"
+                : "border border-zinc-700 text-zinc-200 hover:bg-zinc-800"
+            }`}
           >
-            {selectedWord !== null ? t("speaking.loopWord") : t("speaking.playReference")}
+            {playBtnLabel}
           </button>
           {!recording ? (
-            <button
-              type="button"
-              onClick={handleStart}
-              className="rounded bg-rose-600 px-3 py-1 text-xs font-medium text-white hover:bg-rose-500"
-            >
-              {t("speaking.startRecord")}
-            </button>
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  handleStart(true);
+                }}
+                className="rounded bg-sky-600 px-3 py-1 text-xs font-medium text-white hover:bg-sky-500"
+              >
+                {t("speaking.shadowStart")}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  handleStart(false);
+                }}
+                className="rounded bg-rose-600 px-3 py-1 text-xs font-medium text-white hover:bg-rose-500"
+              >
+                {t("speaking.startRecord")}
+              </button>
+            </>
           ) : (
             <button
               type="button"
@@ -457,13 +513,20 @@ export function SpeakingPanel({
       </div>
 
       {recording && (
-        <div className="flex items-center gap-3 text-xs text-zinc-400">
-          <span>{t("speaking.micLevel")}</span>
-          <div className="h-2 flex-1 overflow-hidden rounded bg-zinc-800">
-            <div
-              className="h-full bg-emerald-500 transition-all"
-              style={{ width: `${String(Math.min(100, Math.round(level * 300)))}%` }}
-            />
+        <div className="flex flex-col gap-1.5">
+          {shadowing && (
+            <p className="rounded border border-sky-800/70 bg-sky-950/40 px-3 py-1.5 text-xs text-sky-300">
+              {t("speaking.shadowHint")}
+            </p>
+          )}
+          <div className="flex items-center gap-3 text-xs text-zinc-400">
+            <span>{t("speaking.micLevel")}</span>
+            <div className="h-2 flex-1 overflow-hidden rounded bg-zinc-800">
+              <div
+                className="h-full bg-emerald-500 transition-all"
+                style={{ width: `${String(Math.min(100, Math.round(level * 300)))}%` }}
+              />
+            </div>
           </div>
         </div>
       )}
