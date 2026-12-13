@@ -1,5 +1,6 @@
-# SPEC-MKS — 造句练习〔原版〕
+# SPEC-MKS — 造句练习（P2 辅助练习）
 
+服务于闭环：不直接承担核心五步闭环，降为 P2 辅助练习（保留现有基础乱序词块重组）。
 实现位置：`el-dictation::building`（出题、判定、统计，纯函数）、`features/sentence-building`。
 
 ## 1. 出题

@@ -136,3 +136,14 @@
 | T-904 | MDict 导入、FSRS 复习、Anki 导出 | DIC-004, 053, 054 | todo |
 | T-905 | 移动端（Tauri mobile）可行性 ADR 与原型 | PRD §4 | todo |
 | T-906 | 社区与云同步 ADR 与原型 | COM | todo |
+
+## M10 规格打磨增量（来自 7 轮 POLISH-GUIDE）
+
+| ID | 任务 | 依赖 | 规格 | 状态 |
+|---|---|---|---|---|
+| T-910 | `el-repeat` / `packages/keymap` 收敛为 `Marked`/`Range`/`Continuous` + 4 个用途预设 + 统一 `Esc`/`` ` `` | M1 | PLY, KEY, ADR-0001 | todo |
+| T-911 | 前台断句面板精简为「句子长短（5 档）」+「嘈杂录音」开关 + `Estimated` 低精度提示 | M2 | SEG-002, SEG-043 | todo |
+| T-912 | 新增 `el-diag` crate：四类错误归因 + CMUdict 语音现象标注 + 成绩单末尾建议动作 + `5000` 词汇量设置 | M4 | DIAG-001–005, DCT-003 | todo |
+| T-913 | `SpeakingPanel` 结果区重构：对比曲线与回放置顶，评分数字默认折叠 | M6 | ORL-020–024 | todo |
+| T-914 | 难句间隔复听（1/3/7/15 天）+ 五步练习流程状态机 + 素材难度评估（WPM/覆盖率） | M5, M9 | LIB-074, LIB-080, LIB-090 | todo |
+| T-915 | `CWE` 自动生成（ASR+对齐）主路径化 | M7, M9 | CWE §1 | todo |

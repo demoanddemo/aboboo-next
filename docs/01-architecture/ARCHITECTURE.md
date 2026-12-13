@@ -73,6 +73,7 @@ apps/desktop/src-tauri        (Tauri 胶水：commands、events、AppState 装�
                ├── el-dsp         峰值、能量/VAD 断句、F0、DTW、重采样封装
                ├── el-subtitle    字幕解析/序列化、编码识别、双语分离
                ├── el-dictation   分词、归一化、对齐比对、计分、提示等级
+               ├── el-diag        听写四类错误归因、CMUdict 语音现象标注、建议动作
                └── el-textkit     语言识别、CJK 判断、分句、词形工具
         el-ffi-stretch  Signalsmith Stretch 的 C++ FFI（唯一允许 unsafe 的 crate 之一）
         el-tools        CLI：fixture 生成、词典构建、模型导出校验
