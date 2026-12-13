@@ -151,6 +151,7 @@ struct ActiveSession {
     toolbar_volume: f32,
     custom_pause: Ms,
     wait_deadline: Option<(std::time::Instant, u64)>,
+    saved_loops_before_region: Option<Loops>,
     output: Option<CpalOutput>,
 }
 
@@ -333,6 +334,7 @@ impl AppService {
             toolbar_volume: resume_vol,
             custom_pause: Ms(800),
             wait_deadline: None,
+            saved_loops_before_region: None,
             output,
         });
 
@@ -764,6 +766,9 @@ impl AppService {
     ///
     /// Returns [`AppServiceError::NoActiveSession`] if no media is open.
     pub fn set_loops(&mut self, loops: Loops) -> Result<PlaybackSnapshot, AppServiceError> {
+        if let Some(session) = self.session.as_mut() {
+            session.saved_loops_before_region = None;
+        }
         self.apply_repeat_event(RepeatEvent::SetLoops(loops))
     }
 
@@ -1314,11 +1319,21 @@ impl AppService {
             )
             .into());
         }
+        {
+            let session = self
+                .session
+                .as_mut()
+                .ok_or(AppServiceError::NoActiveSession)?;
+            if session.saved_loops_before_region.is_none() {
+                session.saved_loops_before_region = Some(session.repeat_state.loops);
+            }
+            session.repeat_state.loops = Loops::Forever;
+        }
         let min_end = Ms(to.0.max(from.0 + 120));
         self.apply_repeat_event(RepeatEvent::DragSelect { from, to: min_end })
     }
 
-    /// Clears any active A-B region and pauses playback.
+    /// Clears any active A-B region, restores previous loop count, and pauses playback.
     ///
     /// # Errors
     ///
@@ -1329,6 +1344,9 @@ impl AppService {
                 .session
                 .as_mut()
                 .ok_or(AppServiceError::NoActiveSession)?;
+            if let Some(prev_loops) = session.saved_loops_before_region.take() {
+                session.repeat_state.loops = prev_loops;
+            }
             session.repeat_state.region = None;
             session.wait_deadline = None;
             matches!(
@@ -2479,5 +2497,63 @@ mod tests {
         assert_eq!(segs[1].start, Ms(3500));
         assert_eq!(segs[1].end, Ms(6500));
         assert_eq!(segs[1].text, "How are you today?");
+    }
+
+    #[test]
+    fn play_region_repeats_forever_and_clear_region_restores_loops(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let tmp = tempfile::tempdir()?;
+        let data_dir = tmp.path().join("data");
+        let wav = tmp.path().join("word_loop.wav");
+        {
+            let spec = hound::WavSpec {
+                channels: 1,
+                sample_rate: 16_000,
+                bits_per_sample: 16,
+                sample_format: hound::SampleFormat::Int,
+            };
+            let mut writer = hound::WavWriter::create(&wav, spec)?;
+            for _ in 0..32_000_usize {
+                writer.write_sample(1000_i16)?;
+            }
+            writer.finalize()?;
+        }
+
+        let mut svc = AppService::new_in_memory(&data_dir)?;
+        svc.open_media(&wav, true)?;
+        let snap1 = svc.play_region(Ms(200), Ms(500))?;
+        assert_eq!(
+            svc.session.as_ref().map(|s| s.repeat_state.loops),
+            Some(Loops::Forever)
+        );
+        assert_eq!(snap1.phase, el_repeat::Phase::Playing);
+
+        let token = svc
+            .session
+            .as_ref()
+            .ok_or("missing session")?
+            .repeat_state
+            .active_token;
+        let snap2 = svc.apply_repeat_event(RepeatEvent::RangeFinished { token })?;
+        assert_eq!(snap2.phase, el_repeat::Phase::Playing);
+        assert_eq!(
+            svc.session
+                .as_ref()
+                .and_then(|s| s.repeat_state.region)
+                .map(|r| (r.from, r.to)),
+            Some((Ms(200), Ms(500)))
+        );
+
+        let _snap3 = svc.clear_region()?;
+        assert_eq!(
+            svc.session.as_ref().map(|s| s.repeat_state.loops),
+            Some(Loops::Count(1))
+        );
+        assert!(svc
+            .session
+            .as_ref()
+            .and_then(|s| s.repeat_state.region)
+            .is_none());
+        Ok(())
     }
 }
