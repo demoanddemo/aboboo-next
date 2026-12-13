@@ -9,6 +9,8 @@ interface DictationPanelProps {
   onPrevSegment: () => void;
   onNextSegment: () => void;
   onContinuousMode: () => void;
+  onGoSpeaking?: () => void;
+  onReplaySlow?: () => void;
 }
 
 type DictationMode = "sentence" | "free";
@@ -20,6 +22,8 @@ export function DictationPanel({
   onPrevSegment,
   onNextSegment,
   onContinuousMode,
+  onGoSpeaking,
+  onReplaySlow,
 }: DictationPanelProps) {
   const { t } = useTranslation();
   const [mode, setMode] = useState<DictationMode>("sentence");
@@ -259,6 +263,52 @@ export function DictationPanel({
               {t("dictation.extras")}:{" "}
               <span className="line-through">{result.extras.join(" ")}</span>
             </p>
+          )}
+          {result.diagnosis !== null &&
+            result.diagnosis !== undefined &&
+            result.diagnosis.items.length > 0 && (
+            <div className="mt-2 flex flex-col gap-2 border-t border-zinc-800 pt-2.5 text-xs">
+              <div className="flex flex-wrap items-center gap-3 text-zinc-300">
+                <span className="font-semibold text-zinc-200">错误归因：</span>
+                <span>拼写 {result.diagnosis.spellingCount}</span>
+                <span>词形/功能词 {result.diagnosis.morphologyCount}</span>
+                <span>词汇 {result.diagnosis.vocabCount}</span>
+                <span className="text-sky-300">语音感知 {result.diagnosis.phoneticCount}</span>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {result.diagnosis.items.map((d, dIdx) => (
+                  <span
+                    key={`${d.reference}-${String(dIdx)}`}
+                    className="inline-flex items-center gap-1 rounded border border-zinc-800 bg-zinc-900 px-2 py-0.5 text-zinc-300"
+                  >
+                    <span className="font-medium text-amber-300">{d.reference}</span>
+                    {d.phoneticTags.length > 0 && (
+                      <span className="text-[10px] text-sky-400">
+                        [{d.phoneticTags.join(" · ")}]
+                      </span>
+                    )}
+                  </span>
+                ))}
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded bg-sky-950/30 px-2.5 py-1.5 text-sky-200">
+                <span>💡 {result.diagnosis.recommendation}</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (result.diagnosis?.recommendedAction === "practice_speaking") {
+                      onGoSpeaking?.();
+                    } else {
+                      onReplaySlow?.();
+                    }
+                  }}
+                  className="rounded bg-sky-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-sky-500"
+                >
+                  {result.diagnosis.recommendedAction === "practice_speaking"
+                    ? "去口语跟读"
+                    : "0.75x 慢速重听"}
+                </button>
+              </div>
+            </div>
           )}
         </div>
       )}

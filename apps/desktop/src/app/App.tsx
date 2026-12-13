@@ -74,6 +74,10 @@ export function App() {
       if (unlisten !== null) unlisten();
     };
   }, []);
+  const [segLengthLevel, setSegLengthLevel] = useState(3);
+  const [noisyMode, setNoisyMode] = useState(false);
+  const [showSegAdvanced, setShowSegAdvanced] = useState(false);
+  const [flowStep, setFlowStep] = useState<number>(1);
   const [noiseThreshold, setNoiseThreshold] = useState(2000);
   const [minPauseMs, setMinPauseMs] = useState(400);
   const [minSegmentMs, setMinSegmentMs] = useState(1200);
@@ -259,6 +263,55 @@ export function App() {
     return workspace.segments.find((s) => s.id === activeSegmentId) ?? null;
   }, [activeSegmentId, workspace]);
 
+  const difficultyBadge = useMemo(() => {
+    if (workspace === null || workspace.segments.length === 0) return null;
+    let totalWords = 0;
+    let speechMs = 0;
+    for (const s of workspace.segments) {
+      const w = s.text.trim().split(/\s+/).filter(Boolean).length;
+      totalWords += w;
+      if (w > 0) {
+        speechMs += Math.max(0, (s.endMs ?? 0) - (s.startMs ?? 0));
+      }
+    }
+    if (totalWords === 0 || speechMs <= 0) return null;
+    const wpm = Math.round(totalWords / (speechMs / 60_000));
+    const label = wpm <= 140 ? "适合精听" : wpm <= 180 ? "进阶精听" : "语速偏快";
+    return { wpm, label };
+  }, [workspace]);
+
+  useEffect(() => {
+    if (workspace === null) return;
+    try {
+      const saved = window.localStorage.getItem(`echoloop.flow.${workspace.quickHash}`);
+      if (saved !== null) {
+        const stepNum = Number(saved);
+        if (stepNum >= 1 && stepNum <= 5) {
+          setFlowStep(stepNum);
+          return;
+        }
+      }
+    } catch {
+      // ignore storage errors
+    }
+    setFlowStep(1);
+  }, [workspace]);
+
+  const handleSelectFlowStep = (stepNum: number): void => {
+    setFlowStep(stepNum);
+    if (workspace !== null) {
+      try {
+        window.localStorage.setItem(`echoloop.flow.${workspace.quickHash}`, String(stepNum));
+      } catch {
+        // ignore storage errors
+      }
+    }
+    if (stepNum === 1) setActiveTab("listen");
+    else if (stepNum === 2 || stepNum === 3) setActiveTab("dictation");
+    else if (stepNum === 4) setActiveTab("speaking");
+    else if (stepNum === 5) setActiveTab("library");
+  };
+
   const waveformSegments: WaveformSegment[] = useMemo(() => {
     if (workspace === null) return [];
     return workspace.segments.map((s) => ({
@@ -384,6 +437,43 @@ export function App() {
         </div>
       </header>
 
+      {workspace !== null && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-zinc-800/80 bg-zinc-900/50 px-3 py-2 text-xs">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="mr-1 font-medium text-zinc-400">五步闭环：</span>
+            {(
+              [
+                [1, "① 盲听断句"],
+                [2, "② 逐句听写"],
+                [3, "③ 错误归因"],
+                [4, "④ 口语跟读"],
+                [5, "⑤ 间隔复听"],
+              ] as const
+            ).map(([stepNum, label]) => (
+              <button
+                key={String(stepNum)}
+                type="button"
+                onClick={() => {
+                  handleSelectFlowStep(stepNum);
+                }}
+                className={`rounded px-2 py-0.5 transition ${
+                  flowStep === stepNum
+                    ? "bg-sky-600 font-medium text-white"
+                    : "text-zinc-300 hover:bg-zinc-800"
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+          {difficultyBadge !== null && (
+            <span className="rounded border border-emerald-800/60 bg-emerald-950/40 px-2 py-0.5 text-[11px] text-emerald-300">
+              {difficultyBadge.wpm} WPM · {difficultyBadge.label}
+            </span>
+          )}
+        </div>
+      )}
+
       {loading && (
         <div className="rounded-md border border-sky-800 bg-sky-950/40 px-4 py-2 text-sm text-sky-300">
           {t("player.loading")}
@@ -449,6 +539,15 @@ export function App() {
           }}
           onContinuousMode={() => {
             void commands.setRepeatMode("continuous").then(applyPlayback);
+          }}
+          onGoSpeaking={() => {
+            setActiveTab("speaking");
+          }}
+          onReplaySlow={() => {
+            void commands.setPlaybackRate(0.75).then((r) => {
+              if (r !== null) setPlayback((p) => (p ? { ...p, rate: r } : p));
+              void runRepeatAction("seek.regionStart");
+            });
           }}
         />
       )}
@@ -660,7 +759,11 @@ export function App() {
               <label className="flex items-center gap-2 text-xs text-zinc-300">
                 <span>{t("player.modeLabel")}</span>
                 <select
-                  value={playback?.repeatMode ?? "marked"}
+                  value={
+                    playback?.repeatMode === "twoKey"
+                      ? "oneKey"
+                      : (playback?.repeatMode ?? "marked")
+                  }
                   onChange={(e) => {
                     void commands.setRepeatMode(e.target.value).then(applyPlayback);
                   }}
@@ -668,7 +771,6 @@ export function App() {
                 >
                   <option value="marked">{t("player.modes.marked")}</option>
                   <option value="oneKey">{t("player.modes.oneKey")}</option>
-                  <option value="twoKey">{t("player.modes.twoKey")}</option>
                   <option value="continuous">{t("player.modes.continuous")}</option>
                 </select>
               </label>
@@ -856,117 +958,175 @@ export function App() {
             </section>
 
             {showSegPanel && (
-              <section className="flex flex-wrap items-center gap-4 rounded-lg border border-sky-900/60 bg-zinc-900/80 p-4 text-xs">
-                <label className="flex flex-col gap-1">
-                  <span>
-                    {t("segmentPanel.noiseThreshold")}: {noiseThreshold}
-                  </span>
-                  <input
-                    type="range"
-                    min={500}
-                    max={15000}
-                    step={100}
-                    value={noiseThreshold}
-                    onChange={(e) => {
-                      setNoiseThreshold(Number(e.target.value));
+              <section className="flex flex-col gap-3 rounded-lg border border-sky-900/60 bg-zinc-900/80 p-4 text-xs">
+                <div className="flex flex-wrap items-center gap-4">
+                  <label className="flex items-center gap-2">
+                    <span>
+                      {t("segmentPanel.sentenceLength")}:{" "}
+                      <strong className="text-sky-300">
+                        {(t("segmentPanel.lengthLabels", { returnObjects: true }) as string[])[segLengthLevel - 1] ?? "标准"}
+                      </strong>
+                    </span>
+                    <input
+                      type="range"
+                      min={1}
+                      max={5}
+                      step={1}
+                      value={segLengthLevel}
+                      onChange={(e) => {
+                        const lvl = Number(e.target.value);
+                        setSegLengthLevel(lvl);
+                        const map: Record<number, [number, number]> = {
+                          1: [180, 500],
+                          2: [280, 800],
+                          3: [400, 1200],
+                          4: [550, 2000],
+                          5: [750, 3200],
+                        };
+                        const [pause, seg] = map[lvl] ?? [400, 1200];
+                        setMinPauseMs(pause);
+                        setMinSegmentMs(seg);
+                      }}
+                    />
+                  </label>
+                  <label className="flex cursor-pointer items-center gap-1.5">
+                    <input
+                      type="checkbox"
+                      checked={noisyMode}
+                      onChange={(e) => {
+                        const noisy = e.target.checked;
+                        setNoisyMode(noisy);
+                        setNoiseThreshold(noisy ? 5000 : 2000);
+                        setAllowedBursts(noisy ? 6 : 2);
+                      }}
+                    />
+                    <span>{t("segmentPanel.noisyRecording")}</span>
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowSegAdvanced((v) => !v);
                     }}
-                  />
-                </label>
-                <label className="flex flex-col gap-1">
-                  <span>
-                    {t("segmentPanel.minPauseMs")}: {minPauseMs}
-                  </span>
-                  <input
-                    type="range"
-                    min={50}
-                    max={3000}
-                    step={50}
-                    value={minPauseMs}
-                    onChange={(e) => {
-                      setMinPauseMs(Number(e.target.value));
+                    className="rounded border border-zinc-700 px-2.5 py-1 text-zinc-300 hover:bg-zinc-800"
+                  >
+                    {t("segmentPanel.advanced")}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void commands
+                        .previewAutoSegment(
+                          noiseThreshold,
+                          minPauseMs,
+                          minSegmentMs,
+                          allowedBursts,
+                          trimSilence,
+                        )
+                        .then((res) => {
+                          setPreviewCount(res.length);
+                        });
                     }}
-                  />
-                </label>
-                <label className="flex flex-col gap-1">
-                  <span>
-                    {t("segmentPanel.minSegmentMs")}: {minSegmentMs}
-                  </span>
-                  <input
-                    type="range"
-                    min={200}
-                    max={10000}
-                    step={100}
-                    value={minSegmentMs}
-                    onChange={(e) => {
-                      setMinSegmentMs(Number(e.target.value));
+                    className="rounded border border-zinc-700 px-3 py-1.5 hover:bg-zinc-800"
+                  >
+                    {t("segmentPanel.preview")}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void commands
+                        .applyAutoSegment(
+                          noiseThreshold,
+                          minPauseMs,
+                          minSegmentMs,
+                          allowedBursts,
+                          trimSilence,
+                        )
+                        .then(updateSegments);
                     }}
-                  />
-                </label>
-                <label className="flex flex-col gap-1">
-                  <span>
-                    {t("segmentPanel.allowedBursts")}: {allowedBursts}
-                  </span>
-                  <input
-                    type="range"
-                    min={0}
-                    max={10}
-                    step={1}
-                    value={allowedBursts}
-                    onChange={(e) => {
-                      setAllowedBursts(Number(e.target.value));
-                    }}
-                  />
-                </label>
-                <label className="flex items-center gap-1.5">
-                  <input
-                    type="checkbox"
-                    checked={trimSilence}
-                    onChange={(e) => {
-                      setTrimSilence(e.target.checked);
-                    }}
-                  />
-                  <span>{t("segmentPanel.trimSilence")}</span>
-                </label>
-                <button
-                  type="button"
-                  onClick={() => {
-                    void commands
-                      .previewAutoSegment(
-                        noiseThreshold,
-                        minPauseMs,
-                        minSegmentMs,
-                        allowedBursts,
-                        trimSilence,
-                      )
-                      .then((res) => {
-                        setPreviewCount(res.length);
-                      });
-                  }}
-                  className="rounded border border-zinc-700 px-3 py-1.5 hover:bg-zinc-800"
-                >
-                  {t("segmentPanel.preview")}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    void commands
-                      .applyAutoSegment(
-                        noiseThreshold,
-                        minPauseMs,
-                        minSegmentMs,
-                        allowedBursts,
-                        trimSilence,
-                      )
-                      .then(updateSegments);
-                  }}
-                  className="rounded bg-sky-600 px-3 py-1.5 font-medium text-white hover:bg-sky-500"
-                >
-                  {t("segmentPanel.apply")}
-                </button>
-                {previewCount !== null && (
-                  <span className="text-sky-300">
-                    {t("segmentPanel.previewResult", { count: previewCount })}
-                  </span>
+                    className="rounded bg-sky-600 px-3 py-1.5 font-medium text-white hover:bg-sky-500"
+                  >
+                    {t("segmentPanel.apply")}
+                  </button>
+                  {previewCount !== null && (
+                    <span className="text-sky-300">
+                      {t("segmentPanel.previewResult", { count: previewCount })}
+                    </span>
+                  )}
+                </div>
+
+                {showSegAdvanced && (
+                  <div className="flex flex-wrap items-center gap-4 border-t border-zinc-800 pt-3">
+                    <label className="flex flex-col gap-1">
+                      <span>
+                        {t("segmentPanel.noiseThreshold")}: {noiseThreshold}
+                      </span>
+                      <input
+                        type="range"
+                        min={500}
+                        max={15000}
+                        step={100}
+                        value={noiseThreshold}
+                        onChange={(e) => {
+                          setNoiseThreshold(Number(e.target.value));
+                        }}
+                      />
+                    </label>
+                    <label className="flex flex-col gap-1">
+                      <span>
+                        {t("segmentPanel.minPauseMs")}: {minPauseMs}
+                      </span>
+                      <input
+                        type="range"
+                        min={50}
+                        max={3000}
+                        step={50}
+                        value={minPauseMs}
+                        onChange={(e) => {
+                          setMinPauseMs(Number(e.target.value));
+                        }}
+                      />
+                    </label>
+                    <label className="flex flex-col gap-1">
+                      <span>
+                        {t("segmentPanel.minSegmentMs")}: {minSegmentMs}
+                      </span>
+                      <input
+                        type="range"
+                        min={200}
+                        max={10000}
+                        step={100}
+                        value={minSegmentMs}
+                        onChange={(e) => {
+                          setMinSegmentMs(Number(e.target.value));
+                        }}
+                      />
+                    </label>
+                    <label className="flex flex-col gap-1">
+                      <span>
+                        {t("segmentPanel.allowedBursts")}: {allowedBursts}
+                      </span>
+                      <input
+                        type="range"
+                        min={0}
+                        max={10}
+                        step={1}
+                        value={allowedBursts}
+                        onChange={(e) => {
+                          setAllowedBursts(Number(e.target.value));
+                        }}
+                      />
+                    </label>
+                    <label className="flex items-center gap-1.5">
+                      <input
+                        type="checkbox"
+                        checked={trimSilence}
+                        onChange={(e) => {
+                          setTrimSilence(e.target.checked);
+                        }}
+                      />
+                      <span>{t("segmentPanel.trimSilence")}</span>
+                    </label>
+                  </div>
                 )}
               </section>
             )}

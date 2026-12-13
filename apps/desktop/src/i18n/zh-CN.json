@@ -27,8 +27,8 @@
     "modeLabel": "复读方式",
     "modes": {
       "marked": "标记式",
-      "oneKey": "一键式",
-      "twoKey": "两键式",
+      "oneKey": "框选区间",
+      "twoKey": "框选区间",
       "continuous": "连续播放"
     },
     "zoomIn": "放大波形",
@@ -56,6 +56,10 @@
   },
   "segmentPanel": {
     "toggle": "智能断句设置",
+    "sentenceLength": "句子长短",
+    "lengthLabels": ["极短", "短", "标准", "长", "超长"],
+    "noisyRecording": "嘈杂录音",
+    "advanced": "高级参数",
     "noiseThreshold": "背景噪音阈值",
     "minPauseMs": "句间停顿 (ms)",
     "minSegmentMs": "最短句长 (ms)",

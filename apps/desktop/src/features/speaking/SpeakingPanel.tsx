@@ -91,6 +91,7 @@ export function SpeakingPanel({
   const [selectedWordIdx, setSelectedWordIdx] = useState<number | null>(null);
   const [pimsleurActive, setPimsleurActive] = useState(false);
   const [waveOverlay, setWaveOverlay] = useState(false);
+  const [showScoreDetails, setShowScoreDetails] = useState(false);
   const [playCursorPct, setPlayCursorPct] = useState<number | null>(null);
   const [errMsg, setErrMsg] = useState<string | null>(null);
 
@@ -549,39 +550,6 @@ export function SpeakingPanel({
 
       {score !== null && (
         <div className="flex flex-col gap-3 rounded-md border border-zinc-800 bg-zinc-950/70 p-3">
-          <div className="grid grid-cols-2 gap-2 text-xs sm:grid-cols-5">
-            <div className="rounded bg-zinc-900 p-2">
-              <div className="text-zinc-400">{t("speaking.overall")}</div>
-              <div className="text-lg font-semibold text-emerald-400">
-                {Math.round(score.overall ?? 0)}
-              </div>
-            </div>
-            <div className="rounded bg-zinc-900 p-2">
-              <div className="text-zinc-400">{t("speaking.intonation")}</div>
-              <div className="text-base font-medium text-sky-400">
-                {Math.round(score.intonation ?? 0)}
-              </div>
-            </div>
-            <div className="rounded bg-zinc-900 p-2">
-              <div className="text-zinc-400">{t("speaking.fluency")}</div>
-              <div className="text-base font-medium text-zinc-200">
-                {Math.round(score.fluency ?? 0)}
-              </div>
-            </div>
-            <div className="rounded bg-zinc-900 p-2">
-              <div className="text-zinc-400">{t("speaking.volume")}</div>
-              <div className="text-base font-medium text-zinc-200">
-                {Math.round(score.volume ?? 0)}
-              </div>
-            </div>
-            <div className="rounded bg-zinc-900 p-2">
-              <div className="text-zinc-400">{t("speaking.completeness")}</div>
-              <div className="text-base font-medium text-zinc-200">
-                {Math.round(score.completeness ?? 0)}
-              </div>
-            </div>
-          </div>
-
           <div className="flex flex-wrap items-center gap-3 rounded bg-zinc-950/50 px-3 py-2 text-xs text-zinc-300">
             <span>{t("speaking.playMine")}</span>
             <audio
@@ -612,6 +580,57 @@ export function SpeakingPanel({
               />
             </svg>
           </div>
+
+          <div className="flex items-center justify-between border-t border-zinc-800/80 pt-2 text-xs">
+            <span className="text-zinc-400">
+              {t("speaking.overall")}：
+              <strong className="text-emerald-400">{Math.round(score.overall ?? 0)}</strong>
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                setShowScoreDetails((v) => !v);
+              }}
+              className="rounded border border-zinc-700 px-2.5 py-0.5 text-[11px] text-zinc-300 hover:bg-zinc-800"
+            >
+              {showScoreDetails ? "收起详细评分" : "展开详细评分"}
+            </button>
+          </div>
+
+          {showScoreDetails && (
+            <div className="grid grid-cols-2 gap-2 text-xs sm:grid-cols-5">
+              <div className="rounded bg-zinc-900 p-2">
+                <div className="text-zinc-400">{t("speaking.overall")}</div>
+                <div className="text-lg font-semibold text-emerald-400">
+                  {Math.round(score.overall ?? 0)}
+                </div>
+              </div>
+              <div className="rounded bg-zinc-900 p-2">
+                <div className="text-zinc-400">{t("speaking.intonation")}</div>
+                <div className="text-base font-medium text-sky-400">
+                  {Math.round(score.intonation ?? 0)}
+                </div>
+              </div>
+              <div className="rounded bg-zinc-900 p-2">
+                <div className="text-zinc-400">{t("speaking.fluency")}</div>
+                <div className="text-base font-medium text-zinc-200">
+                  {Math.round(score.fluency ?? 0)}
+                </div>
+              </div>
+              <div className="rounded bg-zinc-900 p-2">
+                <div className="text-zinc-400">{t("speaking.volume")}</div>
+                <div className="text-base font-medium text-zinc-200">
+                  {Math.round(score.volume ?? 0)}
+                </div>
+              </div>
+              <div className="rounded bg-zinc-900 p-2">
+                <div className="text-zinc-400">{t("speaking.completeness")}</div>
+                <div className="text-base font-medium text-zinc-200">
+                  {Math.round(score.completeness ?? 0)}
+                </div>
+              </div>
+            </div>
+          )}
         </div>
       )}
     </section>

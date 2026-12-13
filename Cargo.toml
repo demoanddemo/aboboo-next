@@ -6,6 +6,7 @@ members = [
     "crates/el-dsp",
     "crates/el-subtitle",
     "crates/el-dictation",
+    "crates/el-diag",
     "crates/el-textkit",
     "crates/el-ffi-stretch",
     "crates/el-engine",

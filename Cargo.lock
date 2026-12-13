@@ -1216,6 +1216,7 @@ name = "echoloop-desktop"
 version = "0.1.0"
 dependencies = [
  "el-app",
+ "el-diag",
  "el-dict",
  "el-dictation",
  "el-dsp",
@@ -1285,6 +1286,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "el-diag"
+version = "0.1.0"
+dependencies = [
+ "el-dictation",
+ "serde",
+]
+
+[[package]]
 name = "el-dict"
 version = "0.1.0"
 dependencies = [
@@ -1316,6 +1325,7 @@ name = "el-engine"
 version = "0.1.0"
 dependencies = [
  "cpal",
+ "el-ffi-stretch",
  "hound",
  "memmap2",
  "rtrb",

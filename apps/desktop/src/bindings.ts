@@ -139,6 +139,72 @@ export type BookmarkViewDto_Serialize = {
 	toMs: number | null,
 };
 
+/**  Diagnosed dictation error item (`DIAG-001`, `DIAG-003`). */
+export type DiagnosedItemDto = DiagnosedItemDto_Serialize | DiagnosedItemDto_Deserialize;
+
+/**  Diagnosed dictation error item (`DIAG-001`, `DIAG-003`). */
+export type DiagnosedItemDto_Deserialize = {
+	/**  Reference token. */
+	reference: string,
+	/**  Typed token, if any. */
+	typed?: string | null,
+	/**  Error category (`spelling` | `morphologyOrFunction` | `vocab` | `phoneticPerception`). */
+	category: string,
+	/**  Phonetic boundary tags (`linking` | `flapping` | `weakForm` | `elision` | `assimilation`). */
+	phoneticTags: string[],
+};
+
+/**  Diagnosed dictation error item (`DIAG-001`, `DIAG-003`). */
+export type DiagnosedItemDto_Serialize = {
+	/**  Reference token. */
+	reference: string,
+	/**  Typed token, if any. */
+	typed: string | null,
+	/**  Error category (`spelling` | `morphologyOrFunction` | `vocab` | `phoneticPerception`). */
+	category: string,
+	/**  Phonetic boundary tags (`linking` | `flapping` | `weakForm` | `elision` | `assimilation`). */
+	phoneticTags: string[],
+};
+
+/**  Full dictation diagnosis report (`DIAG-004`, `DIAG-005`). */
+export type DiagnosisViewDto = DiagnosisViewDto_Serialize | DiagnosisViewDto_Deserialize;
+
+/**  Full dictation diagnosis report (`DIAG-004`, `DIAG-005`). */
+export type DiagnosisViewDto_Deserialize = {
+	/**  Spelling error count. */
+	spellingCount: number,
+	/**  Morphology / function-word error count. */
+	morphologyCount: number,
+	/**  Unknown vocabulary error count. */
+	vocabCount: number,
+	/**  Phonetic perception error count. */
+	phoneticCount: number,
+	/**  Per-error diagnosed items. */
+	items: DiagnosedItemDto_Deserialize[],
+	/**  Actionable recommendation text. */
+	recommendation: string,
+	/**  Recommended UI action (`practice_speaking` | `add_vocab` | `replay_slow`). */
+	recommendedAction: string,
+};
+
+/**  Full dictation diagnosis report (`DIAG-004`, `DIAG-005`). */
+export type DiagnosisViewDto_Serialize = {
+	/**  Spelling error count. */
+	spellingCount: number,
+	/**  Morphology / function-word error count. */
+	morphologyCount: number,
+	/**  Unknown vocabulary error count. */
+	vocabCount: number,
+	/**  Phonetic perception error count. */
+	phoneticCount: number,
+	/**  Per-error diagnosed items. */
+	items: DiagnosedItemDto_Serialize[],
+	/**  Actionable recommendation text. */
+	recommendation: string,
+	/**  Recommended UI action (`practice_speaking` | `add_vocab` | `replay_slow`). */
+	recommendedAction: string,
+};
+
 /**  Dictionary entry DTO (`T-501`, `T-502`). */
 export type DictEntryDto = DictEntryDto_Serialize | DictEntryDto_Deserialize;
 
@@ -199,6 +265,8 @@ export type DictationCheckDto_Deserialize = {
 	items: DictationTokenDto_Deserialize[],
 	/**  Extra typed tokens. */
 	extras: string[],
+	/**  Four-category error diagnosis & phonetic tags (`SPEC-DIAG`). */
+	diagnosis?: DiagnosisViewDto_Deserialize | null,
 };
 
 /**  Sentence dictation alignment result DTO. */
@@ -219,6 +287,8 @@ export type DictationCheckDto_Serialize = {
 	items: DictationTokenDto_Serialize[],
 	/**  Extra typed tokens. */
 	extras: string[],
+	/**  Four-category error diagnosis & phonetic tags (`SPEC-DIAG`). */
+	diagnosis: DiagnosisViewDto_Serialize | null,
 };
 
 /**  Dictation token diff item DTO. */

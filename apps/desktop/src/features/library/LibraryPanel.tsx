@@ -23,6 +23,30 @@ export function LibraryPanel({ onOpenFromPlaylist }: LibraryPanelProps) {
   const [drillIdx, setDrillIdx] = useState(0);
   const [drillInput, setDrillInput] = useState("");
   const [drillResult, setDrillResult] = useState<boolean | null>(null);
+  const [reviewStages, setReviewStages] = useState<Record<string, number>>(() => {
+    try {
+      const raw = window.localStorage.getItem("echoloop.hardReview");
+      return raw !== null ? (JSON.parse(raw) as Record<string, number>) : {};
+    } catch {
+      return {};
+    }
+  });
+
+  const REVIEW_INTERVALS = [1, 3, 7, 15] as const;
+
+  const updateReviewStage = (id: string, passed: boolean): void => {
+    setReviewStages((prev) => {
+      const cur = prev[id] ?? 0;
+      const nextIdx = passed ? Math.min(REVIEW_INTERVALS.length - 1, cur + 1) : 0;
+      const next = { ...prev, [id]: nextIdx };
+      try {
+        window.localStorage.setItem("echoloop.hardReview", JSON.stringify(next));
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  };
 
   const todayStr = new Date().toISOString().slice(0, 10);
 
@@ -157,11 +181,41 @@ export function LibraryPanel({ onOpenFromPlaylist }: LibraryPanelProps) {
       <section className="rounded-lg border border-zinc-800 bg-zinc-900/70 p-4">
         <h2 className="mb-3 text-sm font-semibold text-zinc-200">{t("library.hardSentences")}</h2>
         <ul className="flex max-h-56 flex-col gap-1 overflow-y-auto text-xs">
-          {hardSentences.map((h) => (
-            <li key={h.id} className="rounded bg-zinc-950/60 px-2 py-1.5 text-zinc-300">
-              {h.snapshotText}
-            </li>
-          ))}
+          {hardSentences.map((h) => {
+            const stageIdx = reviewStages[h.id] ?? 0;
+            const intervalDays = REVIEW_INTERVALS[stageIdx] ?? 1;
+            return (
+              <li
+                key={h.id}
+                className="flex flex-wrap items-center justify-between gap-2 rounded bg-zinc-950/60 px-2 py-1.5 text-zinc-300"
+              >
+                <span className="flex-1">{h.snapshotText}</span>
+                <div className="flex shrink-0 items-center gap-1.5 text-[11px]">
+                  <span className="rounded bg-zinc-800 px-1.5 py-0.5 text-zinc-400">
+                    第 {intervalDays} 天间隔
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      updateReviewStage(h.id, true);
+                    }}
+                    className="rounded border border-emerald-700/70 px-1.5 py-0.5 text-emerald-300 hover:bg-emerald-950/40"
+                  >
+                    已听懂 ✓
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      updateReviewStage(h.id, false);
+                    }}
+                    className="rounded border border-amber-700/70 px-1.5 py-0.5 text-amber-300 hover:bg-amber-950/40"
+                  >
+                    重练 ↺
+                  </button>
+                </div>
+              </li>
+            );
+          })}
         </ul>
       </section>
       </div>

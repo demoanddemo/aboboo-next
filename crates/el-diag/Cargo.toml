@@ -1,0 +1,12 @@
+[package]
+name = "el-diag"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+el-dictation = { path = "../el-dictation" }
+serde = { version = "1", features = ["derive"] }
+
+[lints]
+workspace = true

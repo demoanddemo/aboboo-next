@@ -13,6 +13,7 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 el-app = { path = "../../../crates/el-app" }
+el-diag = { path = "../../../crates/el-diag" }
 el-dict = { path = "../../../crates/el-dict" }
 el-dictation = { path = "../../../crates/el-dictation" }
 el-dsp = { path = "../../../crates/el-dsp" }

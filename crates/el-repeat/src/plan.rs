@@ -157,6 +157,31 @@ impl RepeatPlan {
             ],
         }
     }
+
+    /// Built-in "Blind Challenge" plan: 1 pass at 100% with `HideText` (`PLY-043`).
+    pub fn blind_challenge() -> Self {
+        Self {
+            id: "builtin-blind".to_string(),
+            name: "Blind Challenge".to_string(),
+            builtin: true,
+            passes: vec![Pass {
+                rate: PassValue::Fixed(1.0),
+                volume: PassValue::Default,
+                post_pause: PostPause::Default,
+                text_view: TextView::HideText,
+            }],
+        }
+    }
+
+    /// Returns all 4 purpose-named built-in repeat plans (`PLY-043`).
+    pub fn builtins() -> Vec<Self> {
+        vec![
+            Self::simple(),
+            Self::listening_practice(),
+            Self::oral_practice(),
+            Self::blind_challenge(),
+        ]
+    }
 }
 
 impl Default for RepeatPlan {

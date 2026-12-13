@@ -168,6 +168,42 @@ pub struct DictationCheckDto {
     pub items: Vec<DictationTokenDto>,
     /// Extra typed tokens.
     pub extras: Vec<String>,
+    /// Four-category error diagnosis & phonetic tags (`SPEC-DIAG`).
+    pub diagnosis: Option<DiagnosisViewDto>,
+}
+
+/// Diagnosed dictation error item (`DIAG-001`, `DIAG-003`).
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct DiagnosedItemDto {
+    /// Reference token.
+    pub reference: String,
+    /// Typed token, if any.
+    pub typed: Option<String>,
+    /// Error category (`spelling` | `morphologyOrFunction` | `vocab` | `phoneticPerception`).
+    pub category: String,
+    /// Phonetic boundary tags (`linking` | `flapping` | `weakForm` | `elision` | `assimilation`).
+    pub phonetic_tags: Vec<String>,
+}
+
+/// Full dictation diagnosis report (`DIAG-004`, `DIAG-005`).
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct DiagnosisViewDto {
+    /// Spelling error count.
+    pub spelling_count: u32,
+    /// Morphology / function-word error count.
+    pub morphology_count: u32,
+    /// Unknown vocabulary error count.
+    pub vocab_count: u32,
+    /// Phonetic perception error count.
+    pub phonetic_count: u32,
+    /// Per-error diagnosed items.
+    pub items: Vec<DiagnosedItemDto>,
+    /// Actionable recommendation text.
+    pub recommendation: String,
+    /// Recommended UI action (`practice_speaking` | `add_vocab` | `replay_slow`).
+    pub recommended_action: String,
 }
 
 /// Bookmark DTO (`0..=9`).
@@ -518,7 +554,55 @@ fn apply_auto_segment(
 
 #[tauri::command]
 fn check_dictation_sentence(reference: String, input: String, lang: String) -> DictationCheckDto {
-    let res = align(&reference, &input, &lang, &ScoringPolicy::default());
+    let policy = ScoringPolicy {
+        punctuation: el_dictation::PunctuationPolicy::Ignore,
+        ..ScoringPolicy::default()
+    };
+    let res = align(&reference, &input, &lang, &policy);
+    let diag = el_diag::diagnose_alignment(
+        &res,
+        el_diag::DEFAULT_VOCAB_SIZE,
+        |_| None,
+        |_| false,
+        |_| false,
+    );
+    let diag_dto = DiagnosisViewDto {
+        spelling_count: u32::try_from(diag.spelling_count).unwrap_or(u32::MAX),
+        morphology_count: u32::try_from(diag.morphology_count).unwrap_or(u32::MAX),
+        vocab_count: u32::try_from(diag.vocab_count).unwrap_or(u32::MAX),
+        phonetic_count: u32::try_from(diag.phonetic_count).unwrap_or(u32::MAX),
+        items: diag
+            .items
+            .into_iter()
+            .map(|d| DiagnosedItemDto {
+                reference: d.reference,
+                typed: d.typed,
+                category: match d.category {
+                    el_diag::ErrorCategory::Spelling => "spelling",
+                    el_diag::ErrorCategory::MorphologyOrFunction => "morphologyOrFunction",
+                    el_diag::ErrorCategory::Vocab => "vocab",
+                    el_diag::ErrorCategory::PhoneticPerception => "phoneticPerception",
+                }
+                .to_string(),
+                phonetic_tags: d
+                    .phonetic_tags
+                    .into_iter()
+                    .map(|t| {
+                        match t {
+                            el_diag::PhoneticTag::Linking => "linking",
+                            el_diag::PhoneticTag::Flapping => "flapping",
+                            el_diag::PhoneticTag::WeakForm => "weakForm",
+                            el_diag::PhoneticTag::Elision => "elision",
+                            el_diag::PhoneticTag::Assimilation => "assimilation",
+                        }
+                        .to_string()
+                    })
+                    .collect(),
+            })
+            .collect(),
+        recommendation: diag.recommendation,
+        recommended_action: diag.recommended_action,
+    };
     let items = res
         .items
         .into_iter()
@@ -552,6 +636,7 @@ fn check_dictation_sentence(reference: String, input: String, lang: String) -> D
         i: u32::try_from(res.stats.i).unwrap_or(u32::MAX),
         items,
         extras,
+        diagnosis: Some(diag_dto),
     }
 }
 

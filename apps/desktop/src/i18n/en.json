@@ -27,8 +27,8 @@
     "modeLabel": "Mode",
     "modes": {
       "marked": "Marked",
-      "oneKey": "One-Key",
-      "twoKey": "Two-Key",
+      "oneKey": "Range",
+      "twoKey": "Range",
       "continuous": "Continuous"
     },
     "zoomIn": "Zoom In",
@@ -56,6 +56,10 @@
   },
   "segmentPanel": {
     "toggle": "Smart Segmentation",
+    "sentenceLength": "Sentence Length",
+    "lengthLabels": ["Shortest", "Short", "Standard", "Long", "Longest"],
+    "noisyRecording": "Noisy Audio",
+    "advanced": "Advanced",
     "noiseThreshold": "Noise Threshold",
     "minPauseMs": "Min Pause (ms)",
     "minSegmentMs": "Min Segment (ms)",
