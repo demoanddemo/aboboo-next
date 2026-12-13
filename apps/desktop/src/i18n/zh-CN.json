@@ -122,7 +122,10 @@
     "pimsleurStop": "停止连读",
     "playMine": "我的录音",
     "refCurve": "原音参考",
-    "userCurve": "跟读发音"
+    "userCurve": "跟读发音",
+    "speed": "语速",
+    "waveSplit": "分轨对比",
+    "waveOverlay": "叠加对比"
   },
   "tools": {
     "sentenceTitle": "造句练习（乱序词块重组）",

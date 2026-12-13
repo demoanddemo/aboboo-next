@@ -122,7 +122,10 @@
     "pimsleurStop": "Stop Flow",
     "playMine": "My Recording",
     "refCurve": "Reference",
-    "userCurve": "Your Speech"
+    "userCurve": "Your Speech",
+    "speed": "Speed",
+    "waveSplit": "Split",
+    "waveOverlay": "Overlay"
   },
   "tools": {
     "sentenceTitle": "Sentence Building (Word Ordering)",

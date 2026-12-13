@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { type RefObject, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   commands,
@@ -7,8 +7,14 @@ import {
   type WordTimingViewDto,
 } from "../../bindings.js";
 
+const SPEED_PRESETS = [0.5, 0.75, 0.85, 1.0, 1.25, 1.5] as const;
+
 interface SpeakingPanelProps {
   activeSegment: SegmentViewDto | null;
+  playbackRate: number;
+  isPlaying: boolean;
+  playheadMsRef: RefObject<number>;
+  onRateChange: (rate: number) => void;
   onPlayReference: () => void;
 }
 
@@ -62,7 +68,14 @@ function buildWaveBars(
   return d.trim();
 }
 
-export function SpeakingPanel({ activeSegment, onPlayReference }: SpeakingPanelProps) {
+export function SpeakingPanel({
+  activeSegment,
+  playbackRate,
+  isPlaying,
+  playheadMsRef,
+  onRateChange,
+  onPlayReference,
+}: SpeakingPanelProps) {
   const { t } = useTranslation();
   const [recording, setRecording] = useState(false);
   const [level, setLevel] = useState(0);
@@ -72,6 +85,8 @@ export function SpeakingPanel({ activeSegment, onPlayReference }: SpeakingPanelP
   const [words, setWords] = useState<WordTimingViewDto[]>([]);
   const [selectedWordIdx, setSelectedWordIdx] = useState<number | null>(null);
   const [pimsleurActive, setPimsleurActive] = useState(false);
+  const [waveOverlay, setWaveOverlay] = useState(false);
+  const [playCursorPct, setPlayCursorPct] = useState<number | null>(null);
   const [errMsg, setErrMsg] = useState<string | null>(null);
 
   const selectedWord =
@@ -146,25 +161,35 @@ export function SpeakingPanel({ activeSegment, onPlayReference }: SpeakingPanelP
     );
     const timer = window.setInterval(() => {
       void commands.dispatchRepeatAction("segment.next");
-    }, segDur * 2 + 1000);
+    }, (segDur * 2) / Math.max(0.3, playbackRate) + 1000);
     return () => {
       window.clearInterval(timer);
     };
-  }, [pimsleurActive, activeSegment]);
+  }, [pimsleurActive, activeSegment, playbackRate]);
 
   useEffect(() => {
-    if (!pimsleurActive || activeSegment === null) return;
-    const segDur = Math.max(
-      1200,
-      (activeSegment.endMs ?? 0) - (activeSegment.startMs ?? 0),
-    );
-    const timer = window.setInterval(() => {
-      void commands.dispatchRepeatAction("segment.next");
-    }, segDur * 2 + 1000);
-    return () => {
-      window.clearInterval(timer);
+    if (!isPlaying || activeSegment === null) {
+      setPlayCursorPct(null);
+      return;
+    }
+    const targetStart = selectedWord?.startMs ?? activeSegment.startMs ?? 0;
+    const targetEnd = selectedWord?.endMs ?? activeSegment.endMs ?? 0;
+    const span = Math.max(1, targetEnd - targetStart);
+    let raf = 0;
+    const tick = (): void => {
+      const pos = playheadMsRef.current;
+      if (pos >= targetStart && pos <= targetEnd) {
+        setPlayCursorPct((pos - targetStart) / span);
+      } else {
+        setPlayCursorPct(null);
+      }
+      raf = window.requestAnimationFrame(tick);
     };
-  }, [pimsleurActive, activeSegment]);
+    raf = window.requestAnimationFrame(tick);
+    return () => {
+      window.cancelAnimationFrame(raf);
+    };
+  }, [isPlaying, activeSegment, selectedWord, playheadMsRef]);
 
   if (activeSegment === null) {
     return (
@@ -217,7 +242,29 @@ export function SpeakingPanel({ activeSegment, onPlayReference }: SpeakingPanelP
     <section className="flex flex-col gap-4 rounded-lg border border-zinc-800 bg-zinc-900/70 p-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 className="text-sm font-semibold text-zinc-200">{t("speaking.title")}</h2>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="flex items-center gap-1 rounded border border-zinc-800 bg-zinc-950/60 px-1.5 py-0.5">
+            <span className="px-1 text-[11px] text-zinc-400">{t("speaking.speed")}</span>
+            {SPEED_PRESETS.map((r) => {
+              const active = Math.abs(playbackRate - r) < 0.02;
+              return (
+                <button
+                  key={String(r)}
+                  type="button"
+                  onClick={() => {
+                    onRateChange(r);
+                  }}
+                  className={`rounded px-1.5 py-0.5 text-[11px] font-medium transition ${
+                    active
+                      ? "bg-sky-600 text-white"
+                      : "text-zinc-300 hover:bg-zinc-800"
+                  }`}
+                >
+                  {r}x
+                </button>
+              );
+            })}
+          </div>
           <button
             type="button"
             onClick={() => {
@@ -310,19 +357,46 @@ export function SpeakingPanel({ activeSegment, onPlayReference }: SpeakingPanelP
       )}
 
       <div className="rounded bg-zinc-950/60 p-3">
-        <div className="mb-1 flex items-center gap-4 text-xs text-zinc-400">
-          <span>{t("speaking.waveChart")}</span>
-          <span className="text-sky-400">● {t("speaking.refCurve")}</span>
-          <span className="text-emerald-400">● {t("speaking.userCurve")}</span>
+        <div className="mb-1 flex flex-wrap items-center justify-between gap-2 text-xs text-zinc-400">
+          <div className="flex items-center gap-4">
+            <span>{t("speaking.waveChart")}</span>
+            <span className="text-sky-400">● {t("speaking.refCurve")}</span>
+            <span className="text-emerald-400">● {t("speaking.userCurve")}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              setWaveOverlay((v) => !v);
+            }}
+            className="rounded border border-zinc-700 px-2 py-0.5 text-[11px] text-zinc-300 hover:bg-zinc-800"
+          >
+            {waveOverlay ? t("speaking.waveSplit") : t("speaking.waveOverlay")}
+          </button>
         </div>
         <svg viewBox="0 0 600 100" className="h-28 w-full rounded bg-zinc-900/90">
           <line x1="0" y1="50" x2="600" y2="50" stroke="#3f3f46" strokeWidth="1" />
           <path
-            d={buildWaveBars(score?.refWave ?? refWave, 600, 25, 22)}
+            d={buildWaveBars(
+              score?.refWave ?? refWave,
+              600,
+              waveOverlay ? 50 : 25,
+              waveOverlay ? 42 : 22,
+            )}
             stroke="#38bdf8"
+            strokeOpacity={waveOverlay ? 0.7 : 1}
             strokeWidth="2.5"
             strokeLinecap="round"
           />
+          {playCursorPct !== null && (
+            <line
+              x1={playCursorPct * 600}
+              y1="0"
+              x2={playCursorPct * 600}
+              y2={waveOverlay ? "100" : "50"}
+              stroke="#f59e0b"
+              strokeWidth="1.5"
+            />
+          )}
           {recording && (() => {
             const targetMs =
               selectedWord !== null
@@ -330,11 +404,13 @@ export function SpeakingPanel({ activeSegment, onPlayReference }: SpeakingPanelP
                 : (activeSegment.endMs ?? 0) - (activeSegment.startMs ?? 0);
             const totalSlots = Math.max(20, Math.round(targetMs / 50), liveWave.length);
             const step = 600 / totalSlots;
+            const yBase = waveOverlay ? 50 : 75;
+            const maxH = waveOverlay ? 42 : 22;
             const livePath = liveWave
               .map((amp, idx) => {
-                const h = Math.max(0.03, Math.min(1, amp)) * 22;
+                const h = Math.max(0.03, Math.min(1, amp)) * maxH;
                 const x = idx * step + step * 0.5;
-                return `M${x.toFixed(1)},${(75 - h).toFixed(1)} L${x.toFixed(1)},${(75 + h).toFixed(1)}`;
+                return `M${x.toFixed(1)},${(yBase - h).toFixed(1)} L${x.toFixed(1)},${(yBase + h).toFixed(1)}`;
               })
               .join(" ");
             const cursorX = Math.min(600, liveWave.length * step);
@@ -343,6 +419,7 @@ export function SpeakingPanel({ activeSegment, onPlayReference }: SpeakingPanelP
                 <path
                   d={livePath}
                   stroke="#34d399"
+                  strokeOpacity={waveOverlay ? 0.75 : 1}
                   strokeWidth="2.5"
                   strokeLinecap="round"
                 />
@@ -359,8 +436,14 @@ export function SpeakingPanel({ activeSegment, onPlayReference }: SpeakingPanelP
           })()}
           {!recording && score !== null && (
             <path
-              d={buildWaveBars(score.userWave, 600, 75, 22)}
+              d={buildWaveBars(
+                score.userWave,
+                600,
+                waveOverlay ? 50 : 75,
+                waveOverlay ? 42 : 22,
+              )}
               stroke="#34d399"
+              strokeOpacity={waveOverlay ? 0.75 : 1}
               strokeWidth="2.5"
               strokeLinecap="round"
             />

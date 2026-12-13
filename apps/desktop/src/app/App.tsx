@@ -456,6 +456,14 @@ export function App() {
       {activeTab === "speaking" && (
         <SpeakingPanel
           activeSegment={activeSegment}
+          playbackRate={playback?.rate ?? 1}
+          isPlaying={playback?.isPlaying ?? false}
+          playheadMsRef={playheadMsRef}
+          onRateChange={(val) => {
+            void commands.setPlaybackRate(val).then((r) => {
+              if (r !== null) setPlayback((p) => (p ? { ...p, rate: r } : p));
+            });
+          }}
           onPlayReference={() => {
             void runRepeatAction("transport.toggle");
           }}
