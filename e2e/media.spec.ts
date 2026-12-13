@@ -134,3 +134,27 @@ for(const format of ['mp3','mp4'] as const){
  }finally{rmSync(dir,{recursive:true,force:true})}
  });
 }
+
+test('cloze attempt persists after reload and can be cleared',async({page})=>{
+ await load(page);
+ const fixture={name:'cloze.srt',mimeType:'text/plain',buffer:Buffer.from('1\n00:00:00,500 --> 00:00:02,000\nHello hello hello hello hello hello\n')};
+ async function enter(){
+  await page.locator('input[type=file]').nth(1).setInputFiles(fixture);
+  await page.getByRole('button',{name:/Hello hello/}).click();
+  await page.getByRole('button',{name:'进入精听训练（隐藏原文）'}).click();
+ }
+ await enter();
+ await page.getByRole('combobox',{name:'听写模式'}).selectOption('cloze');
+ const blanks=page.getByRole('textbox',{name:/填空 /});
+ await expect(blanks.first()).toBeVisible();
+ for(const blank of await blanks.all())await blank.fill('hello');
+ await page.getByRole('button',{name:'检查答案'}).click();
+ await expect(page.getByText('正确率 100% · 0 处编辑差异')).toBeVisible();
+ await page.reload();
+ await load(page);
+ await enter();
+ await page.getByRole('button',{name:'查看本地练习记录（1）'}).click();
+ await page.getByRole('button',{name:'清空本地记录'}).click();
+ await expect(page.getByRole('button',{name:'隐藏本地练习记录（0）'})).toBeVisible();
+ await expect.poll(()=>page.evaluate(()=>localStorage.getItem('aboboo.dictation.attempts.v1'))).toBeNull();
+});
