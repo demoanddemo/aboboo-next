@@ -1,5 +1,6 @@
 //! Lock-free sample-accurate transport and offline/real-time render kernel (`PLY-003`–`PLY-006`).
 
+use el_ffi_stretch::TimeStretcher;
 use rtrb::{Consumer, Producer, RingBuffer};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
@@ -147,6 +148,9 @@ pub struct RenderKernel {
     evt_tx: Producer<TransportEvent>,
     telemetry: Arc<TransportTelemetry>,
     scratch_i16: Vec<i16>,
+    stretch_in: Vec<Vec<f32>>,
+    stretch_out: Vec<Vec<f32>>,
+    stretchers: Vec<TimeStretcher>,
     device_sample_rate: u32,
     playing: bool,
     cur_frame: u64,
@@ -171,14 +175,22 @@ impl RenderKernel {
     ) -> Self {
         let ch = usize::from(source.channels().max(1));
         let sr = u64::from(source.sample_rate().max(1));
+        let dev_sr = device_sample_rate.max(1);
         let fade_frames = (sr * EDGE_FADE_MS) / 1000;
+        let block = max_block_frames.max(256);
+        let stretch_ch = ch.min(2);
         Self {
             source,
             cmd_rx,
             evt_tx,
             telemetry,
-            scratch_i16: vec![0_i16; max_block_frames.max(256) * ch * 4],
-            device_sample_rate: device_sample_rate.max(1),
+            scratch_i16: vec![0_i16; block * ch * 4],
+            stretch_in: (0..stretch_ch).map(|_| vec![0.0_f32; block * 4]).collect(),
+            stretch_out: (0..stretch_ch).map(|_| vec![0.0_f32; block]).collect(),
+            stretchers: (0..stretch_ch)
+                .map(|_| TimeStretcher::new(dev_sr))
+                .collect(),
+            device_sample_rate: dev_sr,
             playing: false,
             cur_frame: 0,
             frac_pos: 0.0,
@@ -205,56 +217,210 @@ impl RenderKernel {
         let src_ch = usize::from(self.source.channels().max(1));
         let src_sr = f64::from(self.source.sample_rate().max(1));
         let dev_sr = f64::from(self.device_sample_rate.max(1));
-        let step_per_out = (src_sr / dev_sr) * f64::from(self.rate);
+        let step_sr = src_sr / dev_sr;
 
-        if (step_per_out - 1.0).abs() < 1e-6 {
-            let remaining_in_range = self.range_end.saturating_sub(self.cur_frame);
-            let frames_to_render = total_out_frames
-                .min(usize::try_from(remaining_in_range).unwrap_or(usize::MAX))
-                .min(self.scratch_i16.len() / src_ch);
+        if (self.rate - 1.0).abs() < 1e-4 {
+            if (step_sr - 1.0).abs() < 1e-6 {
+                let remaining_in_range = self.range_end.saturating_sub(self.cur_frame);
+                let frames_to_render = total_out_frames
+                    .min(usize::try_from(remaining_in_range).unwrap_or(usize::MAX))
+                    .min(self.scratch_i16.len() / src_ch);
 
-            if frames_to_render > 0 {
-                let read = self.source.read_frames(
-                    self.cur_frame,
-                    &mut self.scratch_i16[..frames_to_render * src_ch],
-                );
+                if frames_to_render > 0 {
+                    let read = self.source.read_frames(
+                        self.cur_frame,
+                        &mut self.scratch_i16[..frames_to_render * src_ch],
+                    );
 
-                for f in 0..read {
-                    let abs_frame = self.cur_frame + u64::try_from(f).unwrap_or(0);
-                    let env = self.edge_envelope(abs_frame);
-                    let gain = self.volume * env;
+                    for f in 0..read {
+                        let abs_frame = self.cur_frame + u64::try_from(f).unwrap_or(0);
+                        let env = self.edge_envelope(abs_frame);
+                        let gain = self.volume * env;
 
-                    for c in 0..out_channels {
-                        let src_c = c.min(src_ch - 1);
-                        let raw = f32::from(self.scratch_i16[f * src_ch + src_c]) / 32_768.0;
-                        out[f * out_channels + c] = soft_limit(raw * gain);
+                        for c in 0..out_channels {
+                            let src_c = c.min(src_ch - 1);
+                            let raw = f32::from(self.scratch_i16[f * src_ch + src_c]) / 32_768.0;
+                            out[f * out_channels + c] = soft_limit(raw * gain);
+                        }
+                    }
+
+                    self.cur_frame = self
+                        .cur_frame
+                        .saturating_add(u64::try_from(read).unwrap_or(0));
+                    #[allow(clippy::cast_precision_loss)]
+                    {
+                        self.frac_pos = self.cur_frame as f64;
+                    }
+                    self.telemetry
+                        .position_frame
+                        .store(self.cur_frame, Ordering::Relaxed);
+
+                    if read < frames_to_render {
+                        self.finish_range();
+                        return;
                     }
                 }
-
-                self.cur_frame = self
-                    .cur_frame
-                    .saturating_add(u64::try_from(read).unwrap_or(0));
-                #[allow(clippy::cast_precision_loss)]
-                {
-                    self.frac_pos = self.cur_frame as f64;
-                }
-                self.telemetry
-                    .position_frame
-                    .store(self.cur_frame, Ordering::Relaxed);
-
-                if read < frames_to_render {
-                    self.finish_range();
+            } else {
+                self.render_resampled(out, out_channels, src_ch, step_sr);
+                if !self.playing {
                     return;
                 }
             }
+
+            if self.cur_frame >= self.range_end {
+                self.finish_range();
+            } else {
+                self.telemetry.is_playing.store(true, Ordering::Relaxed);
+            }
         } else {
-            self.render_resampled(out, out_channels, src_ch, step_per_out);
-            if !self.playing {
-                return;
+            self.render_stretched(out, out_channels, src_ch, step_sr);
+        }
+    }
+
+    fn feed_stretch_input(&mut self, need_out: usize, src_ch: usize, step_sr: f64) -> usize {
+        if self.cur_frame >= self.range_end {
+            return 0;
+        }
+        let stretch_ch = self.stretchers.len();
+        let max_in_cap = self.stretch_in[0].len();
+        let remaining_src = self.range_end.saturating_sub(self.cur_frame);
+        #[allow(
+            clippy::cast_precision_loss,
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss
+        )]
+        let want_dev_frames = (((need_out as f64) * f64::from(self.rate)).ceil() as usize + 64)
+            .max(512)
+            .min(max_in_cap);
+
+        if (step_sr - 1.0).abs() < 1e-6 {
+            let to_read = want_dev_frames
+                .min(usize::try_from(remaining_src).unwrap_or(usize::MAX))
+                .min(self.scratch_i16.len() / src_ch);
+            if to_read == 0 {
+                return 0;
+            }
+            let read = self
+                .source
+                .read_frames(self.cur_frame, &mut self.scratch_i16[..to_read * src_ch]);
+            for f in 0..read {
+                let abs_frame = self.cur_frame + u64::try_from(f).unwrap_or(0);
+                let env = self.edge_envelope(abs_frame);
+                for c in 0..stretch_ch {
+                    let src_c = c.min(src_ch - 1);
+                    let raw = f32::from(self.scratch_i16[f * src_ch + src_c]) / 32_768.0;
+                    self.stretch_in[c][f] = raw * env;
+                }
+            }
+            self.cur_frame = self
+                .cur_frame
+                .saturating_add(u64::try_from(read).unwrap_or(0));
+            #[allow(clippy::cast_precision_loss)]
+            {
+                self.frac_pos = self.cur_frame as f64;
+            }
+            return read;
+        }
+
+        #[allow(
+            clippy::cast_precision_loss,
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss
+        )]
+        let src_span = ((want_dev_frames as f64) * step_sr).ceil() as usize + 2;
+        let max_read = src_span
+            .min(usize::try_from(remaining_src).unwrap_or(usize::MAX))
+            .min(self.scratch_i16.len() / src_ch);
+        if max_read == 0 {
+            return 0;
+        }
+        let start_frame = self.cur_frame;
+        let read = self
+            .source
+            .read_frames(start_frame, &mut self.scratch_i16[..max_read * src_ch]);
+        let mut fed = 0_usize;
+        for f in 0..want_dev_frames {
+            let pos = self.frac_pos;
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let abs_f0 = pos.floor().max(0.0) as u64;
+            if abs_f0 >= self.range_end {
+                self.cur_frame = self.range_end;
+                break;
+            }
+            let rel_f0 = usize::try_from(abs_f0.saturating_sub(start_frame)).unwrap_or(0);
+            if rel_f0 >= read {
+                break;
+            }
+            let rel_f1 = (rel_f0 + 1).min(read - 1);
+            #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
+            let frac = (pos - (abs_f0 as f64)) as f32;
+            let env = self.edge_envelope(abs_f0);
+            for c in 0..stretch_ch {
+                let src_c = c.min(src_ch - 1);
+                let s0 = f32::from(self.scratch_i16[rel_f0 * src_ch + src_c]) / 32_768.0;
+                let s1 = f32::from(self.scratch_i16[rel_f1 * src_ch + src_c]) / 32_768.0;
+                self.stretch_in[c][f] = (s0 + (s1 - s0) * frac) * env;
+            }
+            fed += 1;
+            self.frac_pos += step_sr;
+        }
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        {
+            self.cur_frame = (self.frac_pos.floor().max(0.0) as u64).min(self.range_end);
+        }
+        fed
+    }
+
+    fn render_stretched(
+        &mut self,
+        out: &mut [f32],
+        out_channels: usize,
+        src_ch: usize,
+        step_sr: f64,
+    ) {
+        let total_out_frames = out.len() / out_channels;
+        if total_out_frames == 0 || self.stretchers.is_empty() {
+            return;
+        }
+        let stretch_ch = self.stretchers.len();
+        for s in &mut self.stretchers {
+            s.set_rate(self.rate);
+        }
+
+        let mut written_out = 0_usize;
+        let max_out_cap = self.stretch_out[0].len();
+
+        while written_out < total_out_frames {
+            let need_out = (total_out_frames - written_out).min(max_out_cap);
+            let fed_frames = self.feed_stretch_input(need_out, src_ch, step_sr);
+
+            let mut min_produced = need_out;
+            for c in 0..stretch_ch {
+                let n = self.stretchers[c].process(
+                    &self.stretch_in[c][..fed_frames],
+                    &mut self.stretch_out[c][..need_out],
+                );
+                min_produced = min_produced.min(n);
+            }
+
+            for f in 0..min_produced {
+                for c in 0..out_channels {
+                    let sc = c.min(stretch_ch - 1);
+                    out[(written_out + f) * out_channels + c] =
+                        soft_limit(self.stretch_out[sc][f] * self.volume);
+                }
+            }
+            written_out += min_produced;
+
+            if min_produced == 0 && (self.cur_frame >= self.range_end || fed_frames == 0) {
+                break;
             }
         }
 
-        if self.cur_frame >= self.range_end {
+        self.telemetry
+            .position_frame
+            .store(self.cur_frame, Ordering::Relaxed);
+        if self.cur_frame >= self.range_end && written_out < total_out_frames {
             self.finish_range();
         } else {
             self.telemetry.is_playing.store(true, Ordering::Relaxed);
@@ -361,6 +527,9 @@ impl RenderKernel {
                     self.telemetry
                         .is_playing
                         .store(self.playing, Ordering::Relaxed);
+                    for s in &mut self.stretchers {
+                        s.reset();
+                    }
                 }
                 TransportCmd::Pause => {
                     self.playing = false;
@@ -386,6 +555,9 @@ impl RenderKernel {
                     self.telemetry
                         .position_frame
                         .store(self.cur_frame, Ordering::Relaxed);
+                    for s in &mut self.stretchers {
+                        s.reset();
+                    }
                 }
                 TransportCmd::SetRate(r) => {
                     self.rate = r.clamp(0.3, 3.0);

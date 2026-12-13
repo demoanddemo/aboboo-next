@@ -1413,6 +1413,46 @@ impl AppService {
         }
     }
 
+    /// Toggles whether a segment is marked for `Marked` repeat mode.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AppServiceError`] if no session is active or the segment does not exist.
+    pub fn set_segment_selected(
+        &mut self,
+        segment_id: &str,
+        selected: bool,
+    ) -> Result<Vec<SegmentDto>, AppServiceError> {
+        let target_id = parse_segment_id(segment_id)?;
+        let session = self
+            .session
+            .as_mut()
+            .ok_or(AppServiceError::NoActiveSession)?;
+        if !session.segments.set_segment_selected(target_id, selected) {
+            return Err(ModelError::NotFound.into());
+        }
+        persistence::save_segments(&mut self.storage, &session.workspace_id, &session.segments)?;
+        Ok(segments_to_dtos(&session.segments))
+    }
+
+    /// Marks or unmarks all segments for `Marked` repeat mode.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AppServiceError::NoActiveSession`] if no media is open.
+    pub fn set_all_segments_selected(
+        &mut self,
+        selected: bool,
+    ) -> Result<Vec<SegmentDto>, AppServiceError> {
+        let session = self
+            .session
+            .as_mut()
+            .ok_or(AppServiceError::NoActiveSession)?;
+        session.segments.set_all_selected(selected);
+        persistence::save_segments(&mut self.storage, &session.workspace_id, &session.segments)?;
+        Ok(segments_to_dtos(&session.segments))
+    }
+
     /// Returns the active media duration, if any.
     pub fn active_duration_ms(&self) -> Option<Ms> {
         self.session.as_ref().map(|s| s.duration_ms)

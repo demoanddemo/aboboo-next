@@ -1011,14 +1011,60 @@ export function App() {
             )}
 
             <section className="flex-1 rounded-lg border border-zinc-800 bg-zinc-900/50 p-3">
-              <h2 className="mb-2 text-xs font-semibold uppercase tracking-wider text-zinc-400">
-                {t("player.segmentsHeading")} ({workspace.segments.length})
-              </h2>
+              <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                <h2 className="text-xs font-semibold uppercase tracking-wider text-zinc-400">
+                  {t("player.segmentsHeading")} ({workspace.segments.length}) ·{" "}
+                  <span className="text-sky-400">
+                    {t("player.markedCount", {
+                      marked: workspace.segments.filter((s) => s.selected).length,
+                      total: workspace.segments.length,
+                    })}
+                  </span>
+                </h2>
+                <div className="flex items-center gap-1.5 text-xs">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void commands.setAllSegmentsSelected(true).then(updateSegments).catch((err: unknown) => {
+                        setErrorMsg(formatIpcError(err));
+                      });
+                    }}
+                    className="rounded border border-zinc-700 px-2 py-0.5 text-zinc-300 hover:bg-zinc-800"
+                  >
+                    {t("player.selectAll")}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void commands.setAllSegmentsSelected(false).then(updateSegments).catch((err: unknown) => {
+                        setErrorMsg(formatIpcError(err));
+                      });
+                    }}
+                    className="rounded border border-zinc-700 px-2 py-0.5 text-zinc-300 hover:bg-zinc-800"
+                  >
+                    {t("player.selectNone")}
+                  </button>
+                </div>
+              </div>
               <ul className="flex max-h-80 flex-col gap-1 overflow-y-auto">
                 {workspace.segments.map((seg, idx) => {
                   const isActive = seg.id === activeSegmentId;
                   return (
-                    <li key={seg.id}>
+                    <li key={seg.id} className="flex items-center gap-2">
+                      <input
+                        type="checkbox"
+                        checked={seg.selected}
+                        aria-label={`mark-${seg.id}`}
+                        onChange={(e) => {
+                          void commands
+                            .setSegmentSelected(seg.id, e.target.checked)
+                            .then(updateSegments)
+                            .catch((err: unknown) => {
+                              setErrorMsg(formatIpcError(err));
+                            });
+                        }}
+                        className="h-3.5 w-3.5 shrink-0 accent-sky-500"
+                      />
                       <button
                         type="button"
                         onClick={() => {
@@ -1026,10 +1072,12 @@ export function App() {
                             .clickWaveform(seg.startMs, "left", isActive, idx)
                             .then(applyPlayback);
                         }}
-                        className={`flex w-full items-baseline gap-3 rounded px-3 py-2 text-left text-sm transition ${
+                        className={`flex flex-1 items-baseline gap-3 rounded px-3 py-2 text-left text-sm transition ${
                           isActive
                             ? "border border-sky-700 bg-sky-950/60 text-sky-100"
-                            : "text-zinc-300 hover:bg-zinc-800/70"
+                            : seg.selected
+                              ? "text-zinc-300 hover:bg-zinc-800/70"
+                              : "text-zinc-500 line-through/30 hover:bg-zinc-800/40"
                         }`}
                       >
                         <span className="shrink-0 font-mono text-xs text-zinc-400">

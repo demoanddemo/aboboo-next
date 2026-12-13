@@ -52,6 +52,8 @@ export const commands = {
 	getSegmentWords: (segmentId: string, options?: InvokeOptions) => __TAURI_INVOKE<WordTimingViewDto[]>("get_segment_words", { segmentId }, options),
 	playRegion: (fromMs: number | null, toMs: number | null, options?: InvokeOptions) => __TAURI_INVOKE<PlaybackViewDto_Serialize>("play_region", { fromMs, toMs }, options),
 	clearRegion: (options?: InvokeOptions) => __TAURI_INVOKE<PlaybackViewDto_Serialize>("clear_region", undefined, options),
+	setSegmentSelected: (segmentId: string, selected: boolean, options?: InvokeOptions) => __TAURI_INVOKE<SegmentViewDto[]>("set_segment_selected", { segmentId, selected }, options),
+	setAllSegmentsSelected: (selected: boolean, options?: InvokeOptions) => __TAURI_INVOKE<SegmentViewDto[]>("set_all_segments_selected", { selected }, options),
 };
 
 /** Built-in Tauri events */

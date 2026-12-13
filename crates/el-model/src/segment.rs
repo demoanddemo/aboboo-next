@@ -270,6 +270,23 @@ impl SegmentList {
         }
     }
 
+    /// Toggles whether a segment is included in `Marked` repeat mode.
+    pub fn set_segment_selected(&mut self, id: SegmentId, selected: bool) -> bool {
+        if let Some(seg) = self.segments.iter_mut().find(|s| s.id == id) {
+            seg.selected = selected;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Sets `selected` across all segments in the list.
+    pub fn set_all_selected(&mut self, selected: bool) {
+        for seg in &mut self.segments {
+            seg.selected = selected;
+        }
+    }
+
     fn index_of(&self, id: SegmentId) -> Result<usize, ModelError> {
         self.segments
             .iter()

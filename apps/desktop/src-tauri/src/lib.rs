@@ -1157,6 +1157,27 @@ fn clear_region(state: State<'_, ManagedApp>) -> Result<PlaybackViewDto, AppErro
 }
 
 #[tauri::command]
+fn set_segment_selected(
+    state: State<'_, ManagedApp>,
+    segment_id: String,
+    selected: bool,
+) -> Result<Vec<SegmentViewDto>, AppError> {
+    let mut svc = lock_app(&state)?;
+    let segs = svc.set_segment_selected(&segment_id, selected)?;
+    Ok(segs.into_iter().map(seg_dto_to_view).collect())
+}
+
+#[tauri::command]
+fn set_all_segments_selected(
+    state: State<'_, ManagedApp>,
+    selected: bool,
+) -> Result<Vec<SegmentViewDto>, AppError> {
+    let mut svc = lock_app(&state)?;
+    let segs = svc.set_all_segments_selected(selected)?;
+    Ok(segs.into_iter().map(seg_dto_to_view).collect())
+}
+
+#[tauri::command]
 #[allow(clippy::cast_precision_loss)]
 fn get_study_stats(
     state: State<'_, ManagedApp>,
@@ -1307,7 +1328,9 @@ fn build_specta() -> Builder<tauri::Wry> {
         get_reference_waveform,
         get_segment_words,
         play_region,
-        clear_region
+        clear_region,
+        set_segment_selected,
+        set_all_segments_selected
     ])
 }
 

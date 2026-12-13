@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 cpal = "0.15"
+el-ffi-stretch = { path = "../el-ffi-stretch" }
 memmap2 = "0.9"
 rtrb = "0.3"
 sha2 = "0.10"
