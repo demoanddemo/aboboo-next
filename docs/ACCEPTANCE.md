@@ -5,10 +5,10 @@ No release/closure until evidence exists for all P0 items. Draft PRs are not com
 | Gate | Evidence required | State |
 |---|---|---|
 | Full build | npm install with lockfile; npm test; npm run build on CI | Windows/Linux npm ci, 53 unit tests and build passed on 0ae967e, [run 49025313998](https://github.com/demoanddemo/aboboo-next/actions/runs/49025313998) |
-| Media | Real WAV/MP3/MP4 import, playback, rate, A-B timing and cancellation; record actual loop error | Pending |
+| Media | Real WAV/MP3/MP4 import, playback, rate, A-B timing and cancellation; record actual loop error | Chrome Windows/Linux 8/8 on 50a1cdc; acoustic output and WebView2 pending |
 | Waveform | Zoom, pan, drag, undo/redo, large-file memory and performance | Pending |
 | Subtitle | SRT/VTT/LRC/JSON fixtures, timing, split/merge, sentence navigation | Pending |
-| Dictation | Hidden reference, full/cloze, word diff, history and clear | Logic verified; UI pending |
+| Dictation | Hidden reference, full/cloze, word diff, history and clear | Full sentence browser flow passed; cloze and clear UI pending |
 | Shadowing | Mic permission, recording, local storage/export, dual-track playback, pitch/rhythm | Pending |
 | AI | Real local ASR/VAD on supported machine, editable segments, no unexpected upload | Pending |
 | Course | Save/reopen/export/import projects without data loss | Pending |
@@ -32,3 +32,5 @@ Browser integration tests added for generated PCM WAV, playback rate, finite rep
 2026-12-13 UTC: verified [run 49048589095](https://github.com/demoanddemo/aboboo-next/actions/runs/49048589095), commit 6e984c5: both platforms 53 unit tests, production build and 6/6 Chromium tests passed (Linux 14.5s, Windows 18.3s). Interior drag passed 20 ms threshold; sampled A-B end=2 and max=2 on both platforms. This is sampled media-clock evidence only, not acoustic precision. Added generated MP3 and H.264/AAC MP4 browser playback regression using FFmpeg as CI-only fixture generator; new test and FFmpeg installation pending. No FFmpeg bundled in application; codec support and fixture generator licensing need review before distribution. No PR merge yet.
 
 2026-12-13 UTC: [run 49053878945](https://github.com/demoanddemo/aboboo-next/actions/runs/49053878945), 3e79d6b: both platforms npm ci, unit tests, build, FFmpeg install passed; browser 6/7 (Linux 24.3s, Windows 26.5s). Combined MP3/MP4 test failed at duration predicate; log does not identify format. Suspect bundled Chromium codec availability; switch to branded Chrome for media compatibility, split formats into independent tests, log canPlayType and media error/state, use explicit H.264 baseline profile. No assertion removed or skipped. New CI required; no merge. Chrome is a test environment, not bundled application dependency; Windows WebView2 still requires independent validation.
+
+2026-12-13 UTC: verified [run 49059124137](https://github.com/demoanddemo/aboboo-next/actions/runs/49059124137) on 50a1cdc: both jobs succeeded, 53/53 unit tests and production build per platform, Chrome 8/8 (Windows 35.2s, Linux 24.4s). MP3 duration Windows 4.033063 s, Linux 4 s; MP4 duration 4 s, width 160 both; all media errors null, both codecs reported probably. Sampled A-B end/max 2 s both. This validates the branded Chrome test environment, not the cause of the earlier combined failure in isolation. WebView2 and acoustic output remain unverified.

@@ -7,7 +7,7 @@
 要求 Node.js 22（建议）。
 
 ```sh
-npm install
+npm ci
 npm run dev
 npm test
 npm run build
@@ -22,3 +22,19 @@ npm run build
 - [产品与验收计划](docs/ROADMAP.md)
 
 项目暂为私有，许可证待定。外部依赖遵循各自许可证。
+
+## Windows 本地验收
+
+使用 Node.js 22、Git、Chrome 与 PATH 中的 FFmpeg（仅测试夹具生成）。在当前集成候选分支 `feature/acceptance-gate` 上运行：
+
+```powershell
+npm.cmd ci
+npm.cmd test
+npm.cmd run build
+npx.cmd playwright install chrome
+ffmpeg -version
+npm.cmd run test:e2e
+npm.cmd run dev -- --host 127.0.0.1 --port 5173 --strictPort
+```
+
+端到端测试会自行启动 4173 端口的服务。开发服务默认仅绑定本机。测试使用生成媒体，不上传用户文件。Chrome 通过不代表 WebView2 或 Windows 安装包已验收。参见 [验收证据](docs/ACCEPTANCE.md)。
