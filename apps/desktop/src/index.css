@@ -1,1 +1,95 @@
 @import "tailwindcss";
+
+:root,
+[data-theme="dark"] {
+  color-scheme: dark;
+  --el-bg: #09090b;
+  --el-surface: #18181b;
+  --el-surface-muted: rgba(24, 24, 27, 0.65);
+  --el-border: #27272a;
+  --el-border-strong: #3f3f46;
+  --el-text: #f4f4f5;
+  --el-text-muted: #a1a1aa;
+  --el-text-subtle: #71717a;
+  --el-accent: #0284c7;
+  --el-accent-soft: rgba(14, 165, 233, 0.16);
+  --el-seg-active: rgba(59, 130, 246, 0.24);
+  --el-seg-region: rgba(16, 185, 129, 0.22);
+  --el-feedback-correct: #10b981;
+  --el-feedback-warn: #f59e0b;
+  --el-feedback-error: #f43f5e;
+}
+
+[data-theme="light"] {
+  color-scheme: light;
+  --el-bg: #f8fafc;
+  --el-surface: #ffffff;
+  --el-surface-muted: #f1f5f9;
+  --el-border: #e2e8f0;
+  --el-border-strong: #cbd5e1;
+  --el-text: #0f172a;
+  --el-text-muted: #475569;
+  --el-text-subtle: #64748b;
+  --el-accent: #0284c7;
+  --el-accent-soft: rgba(2, 132, 199, 0.12);
+  --el-seg-active: rgba(37, 99, 235, 0.18);
+  --el-seg-region: rgba(5, 150, 105, 0.18);
+  --el-feedback-correct: #059669;
+  --el-feedback-warn: #d97706;
+  --el-feedback-error: #e11d48;
+}
+
+html,
+body {
+  background-color: var(--el-bg);
+  color: var(--el-text);
+  font-family:
+    "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", system-ui, -apple-system, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+[data-theme="light"] .bg-zinc-950,
+[data-theme="light"] .bg-zinc-900,
+[data-theme="light"] .bg-zinc-900\/70,
+[data-theme="light"] .bg-zinc-900\/50,
+[data-theme="light"] .bg-zinc-900\/40 {
+  background-color: var(--el-surface) !important;
+}
+
+[data-theme="light"] .border-zinc-800,
+[data-theme="light"] .border-zinc-700 {
+  border-color: var(--el-border) !important;
+}
+
+[data-theme="light"] .text-zinc-100,
+[data-theme="light"] .text-zinc-200 {
+  color: var(--el-text) !important;
+}
+
+[data-theme="light"] .text-zinc-300,
+[data-theme="light"] .text-zinc-400 {
+  color: var(--el-text-muted) !important;
+}
+
+[data-theme="light"] .text-zinc-500 {
+  color: var(--el-text-subtle) !important;
+}
+
+[data-theme="light"] .hover\:bg-zinc-800:hover,
+[data-theme="light"] .hover\:bg-zinc-800\/70:hover {
+  background-color: var(--el-surface-muted) !important;
+}
+
+*:focus-visible {
+  outline: 2px solid var(--el-accent);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}

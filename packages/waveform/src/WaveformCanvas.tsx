@@ -84,29 +84,65 @@ export function WaveformCanvas(props: WaveformProps) {
         ctx.scale(dpr, dpr);
         ctx.clearRect(0, 0, cssW, cssH);
 
-        // Segment blocks (visible range only)
+        // Segment blocks (visible range only — UI-UX §3 visual states)
         for (const seg of segments) {
           if (seg.endMs < viewStartMs || seg.startMs > viewEndMs) continue;
           const x1 = msToX(seg.startMs, viewStartMs, viewEndMs, cssW);
           const x2 = msToX(seg.endMs, viewStartMs, viewEndMs, cssW);
-          ctx.fillStyle =
-            seg.highlighted === true
-              ? "rgba(59, 130, 246, 0.22)"
-              : seg.selected
-                ? "rgba(148, 163, 184, 0.10)"
-                : "rgba(148, 163, 184, 0.04)";
-          ctx.fillRect(x1, 0, Math.max(1, x2 - x1), cssH);
+          const segW = Math.max(1, x2 - x1);
+
+          if (seg.highlighted === true) {
+            ctx.fillStyle = "rgba(59, 130, 246, 0.24)";
+            ctx.fillRect(x1, 0, segW, cssH);
+            ctx.strokeStyle = "rgba(96, 165, 250, 0.85)";
+            ctx.lineWidth = 2;
+            ctx.strokeRect(x1 + 1, 1, Math.max(1, segW - 2), cssH - 2);
+          } else if (seg.selected) {
+            ctx.fillStyle = "rgba(148, 163, 184, 0.10)";
+            ctx.fillRect(x1, 0, segW, cssH);
+            ctx.strokeStyle = "rgba(148, 163, 184, 0.22)";
+            ctx.lineWidth = 1;
+            ctx.beginPath();
+            ctx.moveTo(x1, 0);
+            ctx.lineTo(x1, cssH);
+            ctx.stroke();
+          } else {
+            ctx.fillStyle = "rgba(148, 163, 184, 0.03)";
+            ctx.fillRect(x1, 0, segW, cssH);
+            // Diagonal hatch pattern for unselected segments
+            ctx.save();
+            ctx.beginPath();
+            ctx.rect(x1, 0, segW, cssH);
+            ctx.clip();
+            ctx.strokeStyle = "rgba(148, 163, 184, 0.14)";
+            ctx.lineWidth = 1;
+            const step = 10;
+            for (let hx = x1 - cssH; hx < x2 + cssH; hx += step) {
+              ctx.beginPath();
+              ctx.moveTo(hx, cssH);
+              ctx.lineTo(hx + cssH, 0);
+              ctx.stroke();
+            }
+            ctx.restore();
+          }
         }
 
         // Active A-B region
         if (activeRegion !== null) {
           const rx1 = msToX(activeRegion.fromMs, viewStartMs, viewEndMs, cssW);
           const rx2 = msToX(activeRegion.toMs, viewStartMs, viewEndMs, cssW);
+          const rw = Math.max(1, rx2 - rx1);
           ctx.fillStyle = "rgba(16, 185, 129, 0.22)";
-          ctx.fillRect(rx1, 0, Math.max(1, rx2 - rx1), cssH);
-          ctx.strokeStyle = "rgba(16, 185, 129, 0.75)";
+          ctx.fillRect(rx1, 0, rw, cssH);
+          ctx.strokeStyle = "rgba(16, 185, 129, 0.85)";
           ctx.lineWidth = 1.5;
-          ctx.strokeRect(rx1, 0.5, Math.max(1, rx2 - rx1), cssH - 1);
+          ctx.strokeRect(rx1, 0.5, rw, cssH - 1);
+          ctx.fillStyle = "rgba(16, 185, 129, 0.95)";
+          ctx.font = "bold 10px sans-serif";
+          ctx.fillText("A", rx1 + 3, cssH - 6);
+          if (rw > 20) {
+            ctx.fillText("B", rx2 - 10, cssH - 6);
+          }
         }
 
         // Live drag box-selection preview

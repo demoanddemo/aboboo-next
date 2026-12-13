@@ -78,6 +78,43 @@ export function App() {
   const [noisyMode, setNoisyMode] = useState(false);
   const [showSegAdvanced, setShowSegAdvanced] = useState(false);
   const [flowStep, setFlowStep] = useState<number>(1);
+  const [theme, setTheme] = useState<"dark" | "light">(() => {
+    try {
+      const saved = window.localStorage.getItem("echoloop.theme");
+      if (saved === "light" || saved === "dark") return saved;
+    } catch {
+      // ignore storage errors
+    }
+    return "dark";
+  });
+  const [showShortcuts, setShowShortcuts] = useState(false);
+  const [showMoreTransport, setShowMoreTransport] = useState(false);
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    try {
+      window.localStorage.setItem("echoloop.theme", theme);
+    } catch {
+      // ignore storage errors
+    }
+  }, [theme]);
+
+  useEffect(() => {
+    const onKey = (ev: KeyboardEvent): void => {
+      const tag = (ev.target as HTMLElement | null)?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      if (ev.key === "?") {
+        ev.preventDefault();
+        setShowShortcuts((v) => !v);
+      } else if (ev.key === "Escape") {
+        setShowShortcuts(false);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+    };
+  }, []);
   const [noiseThreshold, setNoiseThreshold] = useState(2000);
   const [minPauseMs, setMinPauseMs] = useState(400);
   const [minSegmentMs, setMinSegmentMs] = useState(1200);
@@ -409,6 +446,26 @@ export function App() {
         </nav>
 
         <div className="flex flex-1 items-center justify-end gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              setTheme((prev) => (prev === "dark" ? "light" : "dark"));
+            }}
+            title="切换亮/暗主题"
+            className="rounded-md border border-zinc-700 px-2.5 py-1.5 text-xs text-zinc-300 hover:bg-zinc-800"
+          >
+            {theme === "dark" ? "☀ 亮色" : "🌙 暗色"}
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setShowShortcuts(true);
+            }}
+            title="快捷键速查表 (?)"
+            className="rounded-md border border-zinc-700 px-2.5 py-1.5 text-xs text-zinc-300 hover:bg-zinc-800"
+          >
+            ? 快捷键
+          </button>
           <input
             type="text"
             value={mediaPath}
@@ -848,24 +905,38 @@ export function App() {
                 />
               </label>
 
-              <label className="flex items-center gap-2 text-xs text-zinc-300">
-                <span>
-                  {t("player.volumeLabel")}: {Math.round((playback?.volume ?? 1) * 100)}%
-                </span>
-                <input
-                  type="range"
-                  min={0}
-                  max={2}
-                  step={0.05}
-                  value={playback?.volume ?? 1}
-                  onChange={(e) => {
-                    const val = Number(e.target.value);
-                    void commands.setPlaybackVolume(val).then((v) => {
-                      if (v !== null) setPlayback((p) => (p ? { ...p, volume: v } : p));
-                    });
-                  }}
-                />
-              </label>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowMoreTransport((v) => !v);
+                }}
+                className="ml-auto rounded-md border border-zinc-700 px-2.5 py-1 text-xs text-zinc-300 hover:bg-zinc-800"
+              >
+                {showMoreTransport ? "收起更多 ▲" : "更多控件 ▼"}
+              </button>
+
+              {showMoreTransport && (
+                <div className="flex w-full flex-wrap items-center gap-4 border-t border-zinc-800 pt-2.5">
+                  <label className="flex items-center gap-2 text-xs text-zinc-300">
+                    <span>
+                      {t("player.volumeLabel")}: {Math.round((playback?.volume ?? 1) * 100)}%
+                    </span>
+                    <input
+                      type="range"
+                      min={0}
+                      max={2}
+                      step={0.05}
+                      value={playback?.volume ?? 1}
+                      onChange={(e) => {
+                        const val = Number(e.target.value);
+                        void commands.setPlaybackVolume(val).then((v) => {
+                          if (v !== null) setPlayback((p) => (p ? { ...p, volume: v } : p));
+                        });
+                      }}
+                    />
+                  </label>
+                </div>
+              )}
             </section>
 
             <section className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-zinc-800 bg-zinc-900/50 px-4 py-2 text-xs">
@@ -1264,11 +1335,12 @@ export function App() {
                 {workspace.segments.map((seg, idx) => {
                   const isActive = seg.id === activeSegmentId;
                   return (
-                    <li key={seg.id} className="flex items-center gap-2">
+                    <li key={seg.id} className="group flex items-center gap-2">
                       <input
                         type="checkbox"
                         checked={seg.selected}
                         aria-label={`mark-${seg.id}`}
+                        title="勾选/取消标记该句段（右键波形也可切换）"
                         onChange={(e) => {
                           void commands
                             .setSegmentSelected(seg.id, e.target.checked)
@@ -1320,6 +1392,31 @@ export function App() {
                             : t("player.noText")}
                         </span>
                       </button>
+                      <div className="flex shrink-0 items-center gap-1 opacity-0 transition group-hover:opacity-100 focus-within:opacity-100">
+                        <button
+                          type="button"
+                          title="从句段中点切分"
+                          onClick={() => {
+                            const mid = Math.round(((seg.startMs ?? 0) + (seg.endMs ?? 0)) / 2);
+                            void commands.splitSegmentAt(mid).then(updateSegments);
+                          }}
+                          className="rounded border border-zinc-700 px-1.5 py-0.5 text-[11px] text-zinc-300 hover:bg-zinc-800"
+                        >
+                          切分
+                        </button>
+                        {idx < workspace.segments.length - 1 && (
+                          <button
+                            type="button"
+                            title="合并下一句"
+                            onClick={() => {
+                              void commands.mergeNextSegment(seg.id).then(updateSegments);
+                            }}
+                            className="rounded border border-zinc-700 px-1.5 py-0.5 text-[11px] text-zinc-300 hover:bg-zinc-800"
+                          >
+                            合并
+                          </button>
+                        )}
+                      </div>
                     </li>
                   );
                 })}
@@ -1327,6 +1424,99 @@ export function App() {
             </section>
           </>
         ))}
+
+      <footer className="mt-auto flex flex-wrap items-center justify-between gap-2 border-t border-zinc-800 pt-3 text-[11px] text-zinc-400">
+        <div className="flex items-center gap-3">
+          <span>
+            {workspace !== null && workspace.segments.length > 0
+              ? `第 ${String(Math.max(1, workspace.segments.findIndex((s) => s.id === activeSegmentId) + 1))} / ${String(workspace.segments.length)} 句`
+              : "未加载媒体"}
+          </span>
+          {playback !== null && (
+            <span className="rounded border border-zinc-800 bg-zinc-900 px-1.5 py-0.5 text-zinc-300">
+              {playback.repeatMode === "marked"
+                ? "标记复读"
+                : playback.repeatMode === "continuous"
+                  ? "连续播放"
+                  : "框选区间"}
+            </span>
+          )}
+        </div>
+        <div className="flex flex-wrap items-center gap-3">
+          <span>Space 播放/暂停 · [ / ] 上下句 · Esc 句首</span>
+          <button
+            type="button"
+            onClick={() => {
+              setShowShortcuts(true);
+            }}
+            className="text-sky-400 hover:underline"
+          >
+            ? 快捷键速查
+          </button>
+        </div>
+      </footer>
+
+      {showShortcuts && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="快捷键速查表"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
+          onClick={() => {
+            setShowShortcuts(false);
+          }}
+        >
+          <div
+            className="w-full max-w-lg rounded-xl border border-zinc-700 bg-zinc-900 p-5 text-sm shadow-2xl"
+            onClick={(e) => {
+              e.stopPropagation();
+            }}
+          >
+            <div className="mb-3 flex items-center justify-between border-b border-zinc-800 pb-2">
+              <h2 className="font-semibold text-zinc-100">快捷键与鼠标手势速查表</h2>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowShortcuts(false);
+                }}
+                className="rounded px-2 py-0.5 text-xs text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200"
+              >
+                Esc 关闭
+              </button>
+            </div>
+            <div className="grid gap-2 text-xs text-zinc-300">
+              <div className="flex justify-between border-b border-zinc-800/60 py-1">
+                <span>播放 / 暂停</span>
+                <kbd className="rounded border border-zinc-700 bg-zinc-950 px-1.5 py-0.5 font-mono">Space</kbd>
+              </div>
+              <div className="flex justify-between border-b border-zinc-800/60 py-1">
+                <span>上一句 / 下一句</span>
+                <kbd className="rounded border border-zinc-700 bg-zinc-950 px-1.5 py-0.5 font-mono">[ / ]</kbd>
+              </div>
+              <div className="flex justify-between border-b border-zinc-800/60 py-1">
+                <span>回到当前句首重听</span>
+                <kbd className="rounded border border-zinc-700 bg-zinc-950 px-1.5 py-0.5 font-mono">Esc</kbd>
+              </div>
+              <div className="flex justify-between border-b border-zinc-800/60 py-1">
+                <span>波形图框选区间复读</span>
+                <span className="text-sky-400">左键拖拽</span>
+              </div>
+              <div className="flex justify-between border-b border-zinc-800/60 py-1">
+                <span>切换句段标记（选中/跳过）</span>
+                <span className="text-sky-400">右键点击句段</span>
+              </div>
+              <div className="flex justify-between border-b border-zinc-800/60 py-1">
+                <span>切分句段</span>
+                <span className="text-sky-400">Shift + 点击波形</span>
+              </div>
+              <div className="flex justify-between py-1">
+                <span>打开 / 关闭本速查表</span>
+                <kbd className="rounded border border-zinc-700 bg-zinc-950 px-1.5 py-0.5 font-mono">?</kbd>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </main>
   );
 }
