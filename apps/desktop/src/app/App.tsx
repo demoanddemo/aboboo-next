@@ -325,6 +325,18 @@ export function App() {
 
   const handleSegmentClick = (ev: SegmentClickEvent): void => {
     if (workspace === null) return;
+    if (ev.button === "right" && ev.segmentId !== null) {
+      const target = workspace.segments.find((s) => s.id === ev.segmentId);
+      if (target !== undefined) {
+        void commands
+          .setSegmentSelected(ev.segmentId, !target.selected)
+          .then(updateSegments)
+          .catch((err: unknown) => {
+            setErrorMsg(formatIpcError(err));
+          });
+      }
+      return;
+    }
     const idx =
       ev.segmentId === null
         ? null
@@ -337,6 +349,26 @@ export function App() {
         idx !== null && idx >= 0 ? idx : null,
       )
       .then(applyPlayback);
+  };
+
+  const handleRegionDrag = (ev: { fromMs: number; toMs: number }): void => {
+    if (workspace === null) return;
+    void commands
+      .playRegion(ev.fromMs, ev.toMs)
+      .then(applyPlayback)
+      .catch((err: unknown) => {
+        setErrorMsg(formatIpcError(err));
+      });
+  };
+
+  const handleSplitRequest = (atMs: number): void => {
+    if (workspace === null) return;
+    void commands
+      .splitSegmentAt(atMs)
+      .then(updateSegments)
+      .catch((err: unknown) => {
+        setErrorMsg(formatIpcError(err));
+      });
   };
 
   const zoom = (factor: number): void => {
@@ -715,7 +747,29 @@ export function App() {
                 isPlaying={playback?.isPlaying ?? false}
                 playbackRate={playback?.rate ?? 1}
                 onSegmentClick={handleSegmentClick}
+                onRegionDrag={handleRegionDrag}
+                onSplitRequest={handleSplitRequest}
               />
+              <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-zinc-400">
+                <span>左键拖拽：框选区间复读 · 右键句段：切换标记 · Shift+点击：切分句段</span>
+                {playback?.region !== null && playback?.region !== undefined && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void commands
+                        .clearRegion()
+                        .then(applyPlayback)
+                        .catch((err: unknown) => {
+                          setErrorMsg(formatIpcError(err));
+                        });
+                    }}
+                    className="rounded border border-emerald-700 bg-emerald-950/50 px-2 py-0.5 text-emerald-300 hover:bg-emerald-900/60"
+                  >
+                    清除框选 ({formatMs(playback.region.fromMs ?? 0)} –{" "}
+                    {formatMs(playback.region.toMs ?? 0)})
+                  </button>
+                )}
+              </div>
             </section>
 
             <section className="flex flex-wrap items-center gap-3 rounded-lg border border-zinc-800 bg-zinc-900/70 px-4 py-3 text-sm">

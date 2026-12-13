@@ -102,8 +102,23 @@ export function WaveformCanvas(props: WaveformProps) {
         if (activeRegion !== null) {
           const rx1 = msToX(activeRegion.fromMs, viewStartMs, viewEndMs, cssW);
           const rx2 = msToX(activeRegion.toMs, viewStartMs, viewEndMs, cssW);
-          ctx.fillStyle = "rgba(16, 185, 129, 0.20)";
+          ctx.fillStyle = "rgba(16, 185, 129, 0.22)";
           ctx.fillRect(rx1, 0, Math.max(1, rx2 - rx1), cssH);
+          ctx.strokeStyle = "rgba(16, 185, 129, 0.75)";
+          ctx.lineWidth = 1.5;
+          ctx.strokeRect(rx1, 0.5, Math.max(1, rx2 - rx1), cssH - 1);
+        }
+
+        // Live drag box-selection preview
+        const dragPreview = dragPreviewRef.current;
+        if (dragPreview !== null) {
+          const dx1 = msToX(dragPreview.fromMs, viewStartMs, viewEndMs, cssW);
+          const dx2 = msToX(dragPreview.toMs, viewStartMs, viewEndMs, cssW);
+          ctx.fillStyle = "rgba(245, 158, 11, 0.24)";
+          ctx.fillRect(dx1, 0, Math.max(1, dx2 - dx1), cssH);
+          ctx.strokeStyle = "rgba(245, 158, 11, 0.85)";
+          ctx.lineWidth = 1.5;
+          ctx.strokeRect(dx1, 0.5, Math.max(1, dx2 - dx1), cssH - 1);
         }
 
         // Center zero-crossing axis
@@ -218,6 +233,7 @@ export function WaveformCanvas(props: WaveformProps) {
     | { kind: "region"; originMs: number }
     | null
   >(null);
+  const dragPreviewRef = useRef<{ fromMs: number; toMs: number } | null>(null);
 
   const clientXToMs = (clientX: number): { ms: number; x: number; width: number } => {
     const canvas = canvasRef.current;
@@ -237,20 +253,23 @@ export function WaveformCanvas(props: WaveformProps) {
       onSplitRequest(ms);
       return;
     }
-    for (const seg of segments) {
-      const sx = msToX(seg.startMs, viewStartMs, viewEndMs, width);
-      if (Math.abs(x - sx) <= BOUNDARY_HIT_PX) {
-        dragRef.current = { kind: "boundary", segmentId: seg.id, edge: "start" };
-        return;
-      }
-      const ex = msToX(seg.endMs, viewStartMs, viewEndMs, width);
-      if (Math.abs(x - ex) <= BOUNDARY_HIT_PX) {
-        dragRef.current = { kind: "boundary", segmentId: seg.id, edge: "end" };
-        return;
+    if (onBoundaryDrag !== undefined) {
+      for (const seg of segments) {
+        const sx = msToX(seg.startMs, viewStartMs, viewEndMs, width);
+        if (Math.abs(x - sx) <= BOUNDARY_HIT_PX) {
+          dragRef.current = { kind: "boundary", segmentId: seg.id, edge: "start" };
+          return;
+        }
+        const ex = msToX(seg.endMs, viewStartMs, viewEndMs, width);
+        if (Math.abs(x - ex) <= BOUNDARY_HIT_PX) {
+          dragRef.current = { kind: "boundary", segmentId: seg.id, edge: "end" };
+          return;
+        }
       }
     }
     if (e.button === 0) {
       dragRef.current = { kind: "region", originMs: ms };
+      dragPreviewRef.current = null;
     }
   };
 
@@ -259,6 +278,16 @@ export function WaveformCanvas(props: WaveformProps) {
     if (drag?.kind === "boundary" && onBoundaryDrag !== undefined) {
       const { ms } = clientXToMs(e.clientX);
       onBoundaryDrag({ segmentId: drag.segmentId, edge: drag.edge, toMs: ms, phase: "move" });
+    } else if (drag?.kind === "region") {
+      const { ms } = clientXToMs(e.clientX);
+      if (Math.abs(ms - drag.originMs) >= 15) {
+        dragPreviewRef.current = {
+          fromMs: Math.min(drag.originMs, ms),
+          toMs: Math.max(drag.originMs, ms),
+        };
+      } else {
+        dragPreviewRef.current = null;
+      }
     }
   };
 
@@ -266,6 +295,7 @@ export function WaveformCanvas(props: WaveformProps) {
     const { ms } = clientXToMs(e.clientX);
     const drag = dragRef.current;
     dragRef.current = null;
+    dragPreviewRef.current = null;
 
     if (drag?.kind === "boundary") {
       onBoundaryDrag?.({ segmentId: drag.segmentId, edge: drag.edge, toMs: ms, phase: "commit" });
@@ -296,6 +326,10 @@ export function WaveformCanvas(props: WaveformProps) {
       onMouseDown={handleMouseDown}
       onMouseMove={handleMouseMove}
       onMouseUp={handleMouseUp}
+      onMouseLeave={() => {
+        dragRef.current = null;
+        dragPreviewRef.current = null;
+      }}
       onContextMenu={(e) => {
         e.preventDefault();
       }}
