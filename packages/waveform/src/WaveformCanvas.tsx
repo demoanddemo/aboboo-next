@@ -1,4 +1,4 @@
-import type { MouseEvent } from "react";
+import type { PointerEvent } from "react";
 import { useEffect, useRef, useState } from "react";
 import { choosePeakLevel, fetchPeakLevel, msToX, PEAK_BIN_FRAMES, xToMs } from "./peaks.js";
 import type { WaveformProps } from "./types.js";
@@ -172,11 +172,21 @@ export function WaveformCanvas(props: WaveformProps) {
         if (dragPreview !== null) {
           const dx1 = msToX(dragPreview.fromMs, viewStartMs, viewEndMs, cssW);
           const dx2 = msToX(dragPreview.toMs, viewStartMs, viewEndMs, cssW);
+          const dw = Math.max(1, dx2 - dx1);
           ctx.fillStyle = "rgba(245, 158, 11, 0.24)";
-          ctx.fillRect(dx1, 0, Math.max(1, dx2 - dx1), cssH);
-          ctx.strokeStyle = "rgba(245, 158, 11, 0.85)";
+          ctx.fillRect(dx1, 0, dw, cssH);
+          ctx.strokeStyle = "rgba(245, 158, 11, 0.9)";
           ctx.lineWidth = 1.5;
-          ctx.strokeRect(dx1, 0.5, Math.max(1, dx2 - dx1), cssH - 1);
+          ctx.strokeRect(dx1, 0.5, dw, cssH - 1);
+          const durSec = ((dragPreview.toMs - dragPreview.fromMs) / 1000).toFixed(2);
+          const label = `${durSec}s`;
+          ctx.font = "bold 11px monospace";
+          const tw = ctx.measureText(label).width;
+          const lx = Math.max(4, Math.min(cssW - tw - 12, dx1 + dw / 2 - tw / 2 - 4));
+          ctx.fillStyle = "rgba(15, 23, 42, 0.85)";
+          ctx.fillRect(lx, 16, tw + 8, 16);
+          ctx.fillStyle = "#fcd34d";
+          ctx.fillText(label, lx + 4, 28);
         }
 
         // Center zero-crossing axis
@@ -302,7 +312,8 @@ export function WaveformCanvas(props: WaveformProps) {
 
   const dragRef = useRef<
     | { kind: "boundary"; segmentId: string; edge: "start" | "end" }
-    | { kind: "region"; originMs: number }
+    | { kind: "regionEdge"; anchorMs: number }
+    | { kind: "region"; originMs: number; originX: number }
     | null
   >(null);
   const dragPreviewRef = useRef<{ fromMs: number; toMs: number } | null>(null);
@@ -320,41 +331,64 @@ export function WaveformCanvas(props: WaveformProps) {
     };
   };
 
-  const handleMouseDown = (e: MouseEvent<HTMLCanvasElement>): void => {
+  const handlePointerDown = (e: PointerEvent<HTMLCanvasElement>): void => {
     const { ms, x, width } = clientXToMs(e.clientX);
     if (e.shiftKey && onSplitRequest !== undefined) {
       onSplitRequest(ms);
       return;
     }
-    if (onBoundaryDrag !== undefined) {
+    if (e.button === 0 && activeRegion !== null && onRegionDrag !== undefined) {
+      const rx1 = msToX(activeRegion.fromMs, viewStartMs, viewEndMs, width);
+      const rx2 = msToX(activeRegion.toMs, viewStartMs, viewEndMs, width);
+      if (Math.abs(x - rx1) <= BOUNDARY_HIT_PX) {
+        dragRef.current = { kind: "regionEdge", anchorMs: activeRegion.toMs };
+        e.currentTarget.setPointerCapture(e.pointerId);
+        return;
+      }
+      if (Math.abs(x - rx2) <= BOUNDARY_HIT_PX) {
+        dragRef.current = { kind: "regionEdge", anchorMs: activeRegion.fromMs };
+        e.currentTarget.setPointerCapture(e.pointerId);
+        return;
+      }
+    }
+    if (e.button === 0 && onBoundaryDrag !== undefined) {
       for (const seg of segments) {
         const sx = msToX(seg.startMs, viewStartMs, viewEndMs, width);
         if (Math.abs(x - sx) <= BOUNDARY_HIT_PX) {
           dragRef.current = { kind: "boundary", segmentId: seg.id, edge: "start" };
+          e.currentTarget.setPointerCapture(e.pointerId);
           return;
         }
         const ex = msToX(seg.endMs, viewStartMs, viewEndMs, width);
         if (Math.abs(x - ex) <= BOUNDARY_HIT_PX) {
           dragRef.current = { kind: "boundary", segmentId: seg.id, edge: "end" };
+          e.currentTarget.setPointerCapture(e.pointerId);
           return;
         }
       }
     }
     if (e.button === 0) {
-      dragRef.current = { kind: "region", originMs: ms };
+      dragRef.current = { kind: "region", originMs: ms, originX: x };
       dragPreviewRef.current = null;
+      e.currentTarget.setPointerCapture(e.pointerId);
     }
   };
 
-  const handleMouseMove = (e: MouseEvent<HTMLCanvasElement>): void => {
+  const handlePointerMove = (e: PointerEvent<HTMLCanvasElement>): void => {
     const drag = dragRef.current;
     if (drag?.kind === "boundary" && onBoundaryDrag !== undefined) {
       const { ms } = clientXToMs(e.clientX);
       boundaryPreviewRef.current = ms;
       onBoundaryDrag({ segmentId: drag.segmentId, edge: drag.edge, toMs: ms, phase: "move" });
-    } else if (drag?.kind === "region") {
+    } else if (drag?.kind === "regionEdge") {
       const { ms } = clientXToMs(e.clientX);
-      if (Math.abs(ms - drag.originMs) >= 15) {
+      dragPreviewRef.current = {
+        fromMs: Math.min(drag.anchorMs, ms),
+        toMs: Math.max(drag.anchorMs, ms),
+      };
+    } else if (drag?.kind === "region") {
+      const { ms, x } = clientXToMs(e.clientX);
+      if (Math.abs(x - drag.originX) >= 6 && Math.abs(ms - drag.originMs) >= 30) {
         dragPreviewRef.current = {
           fromMs: Math.min(drag.originMs, ms),
           toMs: Math.max(drag.originMs, ms),
@@ -362,30 +396,50 @@ export function WaveformCanvas(props: WaveformProps) {
       } else {
         dragPreviewRef.current = null;
       }
-    } else if (onBoundaryDrag !== undefined && canvasRef.current !== null) {
+    } else if (canvasRef.current !== null) {
       const { x, width } = clientXToMs(e.clientX);
-      const nearEdge = segments.some((seg) => {
-        const sx = msToX(seg.startMs, viewStartMs, viewEndMs, width);
-        const ex = msToX(seg.endMs, viewStartMs, viewEndMs, width);
-        return Math.abs(x - sx) <= BOUNDARY_HIT_PX || Math.abs(x - ex) <= BOUNDARY_HIT_PX;
-      });
-      canvasRef.current.style.cursor = nearEdge ? "col-resize" : "crosshair";
+      const nearRegionEdge =
+        activeRegion !== null &&
+        onRegionDrag !== undefined &&
+        (Math.abs(x - msToX(activeRegion.fromMs, viewStartMs, viewEndMs, width)) <=
+          BOUNDARY_HIT_PX ||
+          Math.abs(x - msToX(activeRegion.toMs, viewStartMs, viewEndMs, width)) <= BOUNDARY_HIT_PX);
+      const nearSegEdge =
+        onBoundaryDrag !== undefined &&
+        segments.some((seg) => {
+          const sx = msToX(seg.startMs, viewStartMs, viewEndMs, width);
+          const ex = msToX(seg.endMs, viewStartMs, viewEndMs, width);
+          return Math.abs(x - sx) <= BOUNDARY_HIT_PX || Math.abs(x - ex) <= BOUNDARY_HIT_PX;
+        });
+      canvasRef.current.style.cursor = nearRegionEdge || nearSegEdge ? "col-resize" : "crosshair";
     }
   };
 
-  const handleMouseUp = (e: MouseEvent<HTMLCanvasElement>): void => {
-    const { ms } = clientXToMs(e.clientX);
+  const handlePointerUp = (e: PointerEvent<HTMLCanvasElement>): void => {
+    const { ms, x } = clientXToMs(e.clientX);
     const drag = dragRef.current;
     dragRef.current = null;
     dragPreviewRef.current = null;
     boundaryPreviewRef.current = null;
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    }
 
     if (drag?.kind === "boundary") {
       onBoundaryDrag?.({ segmentId: drag.segmentId, edge: drag.edge, toMs: ms, phase: "commit" });
       return;
     }
 
-    if (drag?.kind === "region" && Math.abs(ms - drag.originMs) >= 50) {
+    if (drag?.kind === "regionEdge") {
+      const fromMs = Math.min(drag.anchorMs, ms);
+      const toMs = Math.max(drag.anchorMs, ms);
+      if (toMs - fromMs >= 60) {
+        onRegionDrag?.({ fromMs, toMs });
+      }
+      return;
+    }
+
+    if (drag?.kind === "region" && Math.abs(x - drag.originX) >= 6 && Math.abs(ms - drag.originMs) >= 60) {
       onRegionDrag?.({
         fromMs: Math.min(drag.originMs, ms),
         toMs: Math.max(drag.originMs, ms),
@@ -405,11 +459,11 @@ export function WaveformCanvas(props: WaveformProps) {
   return (
     <canvas
       ref={canvasRef}
-      style={{ width: "100%", height: "120px", display: "block", cursor: "crosshair" }}
-      onMouseDown={handleMouseDown}
-      onMouseMove={handleMouseMove}
-      onMouseUp={handleMouseUp}
-      onMouseLeave={() => {
+      style={{ width: "100%", height: "120px", display: "block", cursor: "crosshair", touchAction: "none" }}
+      onPointerDown={handlePointerDown}
+      onPointerMove={handlePointerMove}
+      onPointerUp={handlePointerUp}
+      onPointerCancel={() => {
         dragRef.current = null;
         dragPreviewRef.current = null;
         boundaryPreviewRef.current = null;

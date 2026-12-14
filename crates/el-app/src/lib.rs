@@ -357,6 +357,7 @@ impl AppService {
                 if let Some(prev_mode) = session.saved_mode_before_region.take() {
                     session.repeat_state.mode = prev_mode;
                 }
+                session.repeat_state.region = None;
             }
         }
         self.apply_repeat_event(RepeatEvent::Action(action))
@@ -372,7 +373,11 @@ impl AppService {
         mode: RepeatMode,
     ) -> Result<PlaybackSnapshot, AppServiceError> {
         if let Some(session) = self.session.as_mut() {
+            if let Some(prev_loops) = session.saved_loops_before_region.take() {
+                session.repeat_state.loops = prev_loops;
+            }
             session.saved_mode_before_region = None;
+            session.repeat_state.region = None;
         }
         self.apply_repeat_event(RepeatEvent::SetMode(mode))
     }
@@ -389,6 +394,20 @@ impl AppService {
         highlighted: bool,
         segment_index: Option<usize>,
     ) -> Result<PlaybackSnapshot, AppServiceError> {
+        if let Some(session) = self.session.as_mut() {
+            if session.repeat_state.region.is_some()
+                || session.saved_loops_before_region.is_some()
+                || session.saved_mode_before_region.is_some()
+            {
+                if let Some(prev_loops) = session.saved_loops_before_region.take() {
+                    session.repeat_state.loops = prev_loops;
+                }
+                if let Some(prev_mode) = session.saved_mode_before_region.take() {
+                    session.repeat_state.mode = prev_mode;
+                }
+                session.repeat_state.region = None;
+            }
+        }
         self.apply_repeat_event(RepeatEvent::Click {
             at: Ms(at_ms),
             button,

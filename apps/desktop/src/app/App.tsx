@@ -319,7 +319,9 @@ export function App() {
               prev.isPlaying === snap.isPlaying &&
               prev.phase === snap.phase &&
               prev.currentSegmentId === snap.currentSegmentId &&
-              prev.repeatMode === snap.repeatMode
+              prev.repeatMode === snap.repeatMode &&
+              (prev.region?.fromMs ?? null) === (snap.region?.fromMs ?? null) &&
+              (prev.region?.toMs ?? null) === (snap.region?.toMs ?? null)
             ) {
               return prev;
             }
