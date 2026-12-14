@@ -88,7 +88,7 @@ export function App() {
     return "dark";
   });
   const [showShortcuts, setShowShortcuts] = useState(false);
-  const [showMoreTransport, setShowMoreTransport] = useState(false);
+  const [showSentenceZoom, setShowSentenceZoom] = useState(true);
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -784,24 +784,24 @@ export function App() {
                     {t("player.zoomReset")}
                   </button>
                   <button
-                  type="button"
-                  onClick={() => {
-                    setLookupQuery((q) => (q === null ? "" : null));
-                  }}
-                  className="rounded border border-zinc-700 px-2.5 py-1 text-zinc-200 hover:bg-zinc-800"
-                >
-                  {t("dict.toggle")}
-                </button>
-              </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setLookupQuery((q) => (q === null ? "" : null));
-                  }}
-                  className="rounded border border-zinc-700 px-2.5 py-1 text-zinc-200 hover:bg-zinc-800"
-                >
-                  {t("dict.toggle")}
-                </button>
+                    type="button"
+                    onClick={() => {
+                      setShowSentenceZoom((v) => !v);
+                    }}
+                    className="rounded border border-zinc-700 px-2 py-0.5 hover:bg-zinc-800"
+                  >
+                    {showSentenceZoom ? "收起单句放大" : "展开单句放大"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setLookupQuery((q) => (q === null ? "" : null));
+                    }}
+                    className="rounded border border-zinc-700 px-2.5 py-1 text-zinc-200 hover:bg-zinc-800"
+                  >
+                    {t("dict.toggle")}
+                  </button>
+                </div>
               </div>
 
               <WaveformCanvas
@@ -846,6 +846,45 @@ export function App() {
                   </button>
                 )}
               </div>
+
+              {showSentenceZoom && activeSegment !== null && (
+                <div className="mt-3 border-t border-zinc-800 pt-2.5">
+                  <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <span className="font-medium text-sky-300">
+                      当前句放大 · {formatMs(activeSegment.startMs ?? 0)} –{" "}
+                      {formatMs(activeSegment.endMs ?? 0)}
+                    </span>
+                    <span className="truncate text-zinc-300">
+                      {activeSegment.text.length > 0 ? activeSegment.text : t("player.noText")}
+                    </span>
+                  </div>
+                  <WaveformCanvas
+                    mediaHash={workspace.quickHash}
+                    sampleRate={workspace.sampleRate}
+                    durationMs={workspace.durationMs ?? 0}
+                    viewStartMs={Math.max(0, (activeSegment.startMs ?? 0) - 120)}
+                    viewEndMs={Math.min(
+                      Math.max(1000, workspace.durationMs ?? 1000),
+                      Math.max((activeSegment.startMs ?? 0) + 200, (activeSegment.endMs ?? 0) + 120),
+                    )}
+                    segments={waveformSegments}
+                    activeRegion={
+                      playback?.region
+                        ? {
+                            fromMs: playback.region.fromMs ?? 0,
+                            toMs: playback.region.toMs ?? 0,
+                          }
+                        : null
+                    }
+                    playheadMsRef={playheadMsRef}
+                    isPlaying={playback?.isPlaying ?? false}
+                    playbackRate={playback?.rate ?? 1}
+                    onSegmentClick={handleSegmentClick}
+                    onRegionDrag={handleRegionDrag}
+                    onSplitRequest={handleSplitRequest}
+                  />
+                </div>
+              )}
             </section>
 
             <section className="flex flex-wrap items-center gap-3 rounded-lg border border-zinc-800 bg-zinc-900/70 px-4 py-3 text-sm">
@@ -924,38 +963,24 @@ export function App() {
                 />
               </label>
 
-              <button
-                type="button"
-                onClick={() => {
-                  setShowMoreTransport((v) => !v);
-                }}
-                className="ml-auto rounded-md border border-zinc-700 px-2.5 py-1 text-xs text-zinc-300 hover:bg-zinc-800"
-              >
-                {showMoreTransport ? "收起更多 ▲" : "更多控件 ▼"}
-              </button>
-
-              {showMoreTransport && (
-                <div className="flex w-full flex-wrap items-center gap-4 border-t border-zinc-800 pt-2.5">
-                  <label className="flex items-center gap-2 text-xs text-zinc-300">
-                    <span>
-                      {t("player.volumeLabel")}: {Math.round((playback?.volume ?? 1) * 100)}%
-                    </span>
-                    <input
-                      type="range"
-                      min={0}
-                      max={2}
-                      step={0.05}
-                      value={playback?.volume ?? 1}
-                      onChange={(e) => {
-                        const val = Number(e.target.value);
-                        void commands.setPlaybackVolume(val).then((v) => {
-                          if (v !== null) setPlayback((p) => (p ? { ...p, volume: v } : p));
-                        });
-                      }}
-                    />
-                  </label>
-                </div>
-              )}
+              <label className="flex items-center gap-2 text-xs text-zinc-300">
+                <span>
+                  {t("player.volumeLabel")}: {Math.round((playback?.volume ?? 1) * 100)}%
+                </span>
+                <input
+                  type="range"
+                  min={0}
+                  max={2}
+                  step={0.05}
+                  value={playback?.volume ?? 1}
+                  onChange={(e) => {
+                    const val = Number(e.target.value);
+                    void commands.setPlaybackVolume(val).then((v) => {
+                      if (v !== null) setPlayback((p) => (p ? { ...p, volume: v } : p));
+                    });
+                  }}
+                />
+              </label>
             </section>
 
             <section className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-zinc-800 bg-zinc-900/50 px-4 py-2 text-xs">
