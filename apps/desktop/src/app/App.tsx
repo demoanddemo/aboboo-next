@@ -312,7 +312,21 @@ export function App() {
         .pollPlayback()
         .then((snap) => {
           if (cancelled || snap === null) return;
-          playheadMsRef.current = snap.posMs ?? 0;
+          const posMs = snap.posMs ?? 0;
+          playheadMsRef.current = posMs;
+          if (snap.isPlaying) {
+            const totalDur = Math.max(1000, workspace.durationMs ?? 1000);
+            setViewRange((prev) => {
+              const span = prev.endMs - prev.startMs;
+              if (span >= totalDur - 50) return prev;
+              if (posMs >= prev.endMs || posMs < prev.startMs) {
+                const margin = Math.min(500, span * 0.1);
+                const nextStart = Math.max(0, Math.min(totalDur - span, posMs - margin));
+                return { startMs: nextStart, endMs: nextStart + span };
+              }
+              return prev;
+            });
+          }
           setPlayback((prev) => {
             if (
               prev !== null &&
@@ -343,6 +357,23 @@ export function App() {
     if (workspace === null || activeSegmentId === null) return null;
     return workspace.segments.find((s) => s.id === activeSegmentId) ?? null;
   }, [activeSegmentId, workspace]);
+
+  useEffect(() => {
+    if (workspace === null || activeSegment === null) return;
+    const totalDur = Math.max(1000, workspace.durationMs ?? 1000);
+    const segStart = activeSegment.startMs ?? 0;
+    const segEnd = activeSegment.endMs ?? segStart;
+    setViewRange((prev) => {
+      const span = prev.endMs - prev.startMs;
+      if (span >= totalDur - 50) return prev;
+      if (segStart < prev.startMs || segEnd > prev.endMs) {
+        const margin = Math.min(500, span * 0.12);
+        const nextStart = Math.max(0, Math.min(totalDur - span, segStart - margin));
+        return { startMs: nextStart, endMs: nextStart + span };
+      }
+      return prev;
+    });
+  }, [activeSegment, workspace]);
 
   const difficultyBadge = useMemo(() => {
     if (workspace === null || workspace.segments.length === 0) return null;
