@@ -506,6 +506,17 @@ fn move_segment_boundary(
 }
 
 #[tauri::command]
+fn shift_all_segments(
+    state: State<'_, ManagedApp>,
+    delta_ms: f64,
+) -> Result<Vec<SegmentViewDto>, AppError> {
+    let mut svc = lock_app(&state)?;
+    #[allow(clippy::cast_possible_truncation)]
+    let segs = svc.shift_all_segments(delta_ms.round() as i64)?;
+    Ok(segs.into_iter().map(seg_dto_to_view).collect())
+}
+
+#[tauri::command]
 fn undo_segment_edit(state: State<'_, ManagedApp>) -> Result<Vec<SegmentViewDto>, AppError> {
     let mut svc = lock_app(&state)?;
     let segs = svc.undo_segment_edit()?;
@@ -1400,6 +1411,7 @@ fn build_specta() -> Builder<tauri::Wry> {
         split_segment_at,
         merge_next_segment,
         move_segment_boundary,
+        shift_all_segments,
         undo_segment_edit,
         redo_segment_edit,
         preview_auto_segment,

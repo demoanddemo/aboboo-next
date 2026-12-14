@@ -550,6 +550,23 @@ impl AppService {
         commit_segment_edit(&mut self.storage, session, next_list, op)
     }
 
+    /// Shifts all segment boundaries by `delta_ms` with undo/redo and persistence.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AppServiceError`] if no session is open or the shift fails.
+    pub fn shift_all_segments(
+        &mut self,
+        delta_ms: i64,
+    ) -> Result<Vec<SegmentDto>, AppServiceError> {
+        let session = self
+            .session
+            .as_mut()
+            .ok_or(AppServiceError::NoActiveSession)?;
+        let (next_list, op) = session.segments.shift_all(delta_ms)?;
+        commit_segment_edit(&mut self.storage, session, next_list, op)
+    }
+
     /// Undoes the last segment edit (`Mod+Z`, `T-203`).
     ///
     /// # Errors

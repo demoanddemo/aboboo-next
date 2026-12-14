@@ -30,6 +30,8 @@ export interface RegionDragEvent {
   toMs: number;
 }
 
+export type WaveformStyle = "envelope" | "line" | "bars";
+
 export interface WaveformProps {
   mediaHash: string;
   sampleRate: number;
@@ -41,6 +43,9 @@ export interface WaveformProps {
   playheadMsRef: { readonly current: number };
   isPlaying?: boolean;
   playbackRate?: number;
+  heightPx?: number;
+  waveStyle?: WaveformStyle;
+  showSegmentBounds?: boolean;
   onSegmentClick?: (event: SegmentClickEvent) => void;
   onSplitRequest?: (atMs: number) => void;
   onBoundaryDrag?: (event: BoundaryDragEvent) => void;

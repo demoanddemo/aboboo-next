@@ -603,6 +603,45 @@ impl SegmentList {
         }
     }
 
+    /// Shifts every segment boundary by `delta_ms` (clamped within `[0, media_duration]`
+    /// while preserving ordering and minimum segment duration) as a single undoable [`EditOp`].
+    ///
+    /// # Errors
+    /// Returns [`ModelError`] if the resulting segment list violates invariants.
+    pub fn shift_all(&self, delta_ms: i64) -> Result<(Self, EditOp), ModelError> {
+        const MIN_SEG_MS: i64 = 50;
+        if self.segments.is_empty() || delta_ms == 0 {
+            let op = EditOp {
+                index: 0,
+                removed: Vec::new(),
+                inserted: Vec::new(),
+            };
+            return Ok((self.clone(), op));
+        }
+        let dur = self.media_duration.0;
+        let mut shifted = Vec::with_capacity(self.segments.len());
+        let mut prev_end = 0_i64;
+        for seg in &self.segments {
+            let mut next_seg = seg.clone();
+            let raw_start = (seg.start.0 + delta_ms).clamp(prev_end, (dur - MIN_SEG_MS).max(0));
+            let raw_end = (seg.end.0 + delta_ms).clamp(raw_start + MIN_SEG_MS, dur);
+            if raw_end <= raw_start {
+                continue;
+            }
+            next_seg.start = Ms(raw_start);
+            next_seg.end = Ms(raw_end);
+            prev_end = raw_end;
+            shifted.push(next_seg);
+        }
+        let op = EditOp {
+            index: 0,
+            removed: self.segments.clone(),
+            inserted: shifted,
+        };
+        let next = self.apply(&op)?;
+        Ok((next, op))
+    }
+
     /// Inserts a new [`Segment`] into the list in sorted position.
     ///
     /// # Errors

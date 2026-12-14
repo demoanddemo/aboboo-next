@@ -1,5 +1,5 @@
 import { getDefaultBindings, type KeyBinding, resolveKeyEvent } from "@echoloop/keymap";
-import type { SegmentClickEvent, WaveformSegment } from "@echoloop/waveform";
+import type { SegmentClickEvent, WaveformSegment, WaveformStyle } from "@echoloop/waveform";
 import { WaveformCanvas } from "@echoloop/waveform";
 import { listen } from "@tauri-apps/api/event";
 import {
@@ -121,7 +121,14 @@ export function App() {
     return "dark";
   });
   const [showShortcuts, setShowShortcuts] = useState(false);
-  const [showSentenceZoom, setShowSentenceZoom] = useState(true);
+  const [waveformLayout, setWaveformLayout] = useState<"dual" | "zoomOnly" | "textFocus">("dual");
+  const [showWaveSettings, setShowWaveSettings] = useState(false);
+  const [waveHeightPx, setWaveHeightPx] = useState(120);
+  const [waveStyle, setWaveStyle] = useState<WaveformStyle>("envelope");
+  const [showSegmentBounds, setShowSegmentBounds] = useState(true);
+  const [batchStepMs, setBatchStepMs] = useState(100);
+  const [textRevealMode, setTextRevealMode] = useState<"all" | "activeOnly" | "blind">("all");
+  const [revealedSegId, setRevealedSegId] = useState<string | null>(null);
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -139,8 +146,14 @@ export function App() {
       if (ev.key === "?") {
         ev.preventDefault();
         setShowShortcuts((v) => !v);
+      } else if (ev.altKey && ev.key.toLowerCase() === "w") {
+        ev.preventDefault();
+        setWaveformLayout((prev) =>
+          prev === "dual" ? "zoomOnly" : prev === "zoomOnly" ? "textFocus" : "dual",
+        );
       } else if (ev.key === "Escape") {
         setShowShortcuts(false);
+        setShowWaveSettings(false);
       }
     };
     window.addEventListener("keydown", onKey);
@@ -883,14 +896,36 @@ export function App() {
                       <Maximize2 className="h-3.5 w-3.5" strokeWidth={1.85} />
                     </button>
                   </div>
+                  <div className="el-group" title="切换波形区视图 (Alt+W)">
+                    {(
+                      [
+                        ["dual", "双波形"],
+                        ["zoomOnly", "专注单句"],
+                        ["textFocus", "大字精读"],
+                      ] as const
+                    ).map(([modeKey, label]) => (
+                      <button
+                        key={modeKey}
+                        type="button"
+                        data-active={waveformLayout === modeKey}
+                        onClick={() => {
+                          setWaveformLayout(modeKey);
+                        }}
+                        className="el-group-btn px-2 text-[11px]"
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
                   <button
                     type="button"
                     onClick={() => {
-                      setShowSentenceZoom((v) => !v);
+                      setShowWaveSettings((v) => !v);
                     }}
-                    className={`el-btn el-btn-sm ${showSentenceZoom ? "el-btn-accent-soft" : ""}`}
+                    className={`el-btn el-btn-sm ${showWaveSettings ? "el-btn-primary" : ""}`}
                   >
-                    {showSentenceZoom ? "单句放大 · 开" : "单句放大 · 关"}
+                    <SlidersHorizontal className="h-3.5 w-3.5" strokeWidth={1.85} />
+                    波形设置
                   </button>
                   <button
                     type="button"
@@ -905,33 +940,196 @@ export function App() {
                 </div>
               </div>
 
-              <WaveformCanvas
-                mediaHash={workspace.quickHash}
-                sampleRate={workspace.sampleRate}
-                durationMs={workspace.durationMs ?? 0}
-                viewStartMs={viewRange.startMs}
-                viewEndMs={viewRange.endMs}
-                segments={waveformSegments}
-                activeRegion={
-                  playback?.region
-                    ? {
-                        fromMs: playback.region.fromMs ?? 0,
-                        toMs: playback.region.toMs ?? 0,
-                      }
-                    : null
-                }
-                playheadMsRef={playheadMsRef}
-                isPlaying={playback?.isPlaying ?? false}
-                playbackRate={playback?.rate ?? 1}
-                onSegmentClick={handleSegmentClick}
-                onRegionDrag={handleRegionDrag}
-                onSplitRequest={handleSplitRequest}
-                onBoundaryDrag={handleBoundaryDrag}
-              />
+              {showWaveSettings && (
+                <div className="mb-3 grid gap-3 rounded-xl border border-zinc-700/80 bg-zinc-950/85 p-3 text-xs sm:grid-cols-2">
+                  <div className="flex flex-col gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="w-16 text-zinc-400">宽度密度</span>
+                      <div className="el-group">
+                        {(
+                          [
+                            ["紧缩", 60_000],
+                            ["适中", 25_000],
+                            ["宽松", 10_000],
+                            ["全文", 0],
+                          ] as const
+                        ).map(([lbl, spanMs]) => (
+                          <button
+                            key={lbl}
+                            type="button"
+                            onClick={() => {
+                              const totalDur = Math.max(1000, workspace.durationMs ?? 1000);
+                              if (spanMs === 0 || spanMs >= totalDur) {
+                                setViewRange({ startMs: 0, endMs: totalDur });
+                              } else {
+                                const anchor = playheadMsRef.current;
+                                const nextStart = Math.max(
+                                  0,
+                                  Math.min(totalDur - spanMs, anchor - spanMs * 0.15),
+                                );
+                                setViewRange({ startMs: nextStart, endMs: nextStart + spanMs });
+                              }
+                            }}
+                            className="el-group-btn px-2 text-[11px]"
+                          >
+                            {lbl}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="w-16 text-zinc-400">波形样式</span>
+                      <div className="el-group">
+                        {(
+                          [
+                            ["envelope", "包络"],
+                            ["line", "线形"],
+                            ["bars", "竖线"],
+                          ] as const
+                        ).map(([st, lbl]) => (
+                          <button
+                            key={st}
+                            type="button"
+                            data-active={waveStyle === st}
+                            onClick={() => {
+                              setWaveStyle(st);
+                            }}
+                            className="el-group-btn px-2 text-[11px]"
+                          >
+                            {lbl}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <span className="w-16 text-zinc-400">高度 {waveHeightPx}px</span>
+                      <input
+                        type="range"
+                        min={80}
+                        max={220}
+                        step={10}
+                        value={waveHeightPx}
+                        onChange={(e) => {
+                          setWaveHeightPx(Number(e.target.value));
+                        }}
+                        className="w-32"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setWaveHeightPx(120);
+                        }}
+                        className="el-btn el-btn-sm"
+                      >
+                        默认
+                      </button>
+                    </div>
+                  </div>
+                  <div className="flex flex-col gap-2 border-t border-zinc-800 pt-2 sm:border-l sm:border-t-0 sm:pl-3 sm:pt-0">
+                    <div className="flex items-center gap-2">
+                      <span className="w-16 text-zinc-400">断句标记</span>
+                      <div className="el-group">
+                        <button
+                          type="button"
+                          data-active={showSegmentBounds}
+                          onClick={() => {
+                            setShowSegmentBounds(true);
+                          }}
+                          className="el-group-btn px-2 text-[11px]"
+                        >
+                          显示
+                        </button>
+                        <button
+                          type="button"
+                          data-active={!showSegmentBounds}
+                          onClick={() => {
+                            setShowSegmentBounds(false);
+                          }}
+                          className="el-group-btn px-2 text-[11px]"
+                        >
+                          隐藏（盲听）
+                        </button>
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="w-16 text-zinc-400">断点批量</span>
+                      <select
+                        value={batchStepMs}
+                        onChange={(e) => {
+                          setBatchStepMs(Number(e.target.value));
+                        }}
+                        className="h-7 px-2 text-[11px]"
+                      >
+                        <option value={50}>0.05s</option>
+                        <option value={100}>0.10s</option>
+                        <option value={200}>0.20s</option>
+                        <option value={500}>0.50s</option>
+                      </select>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void commands
+                            .shiftAllSegments(-batchStepMs)
+                            .then(updateSegments)
+                            .catch((err: unknown) => {
+                              setErrorMsg(formatIpcError(err));
+                            });
+                        }}
+                        className="el-btn el-btn-sm"
+                      >
+                        批量左移
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void commands
+                            .shiftAllSegments(batchStepMs)
+                            .then(updateSegments)
+                            .catch((err: unknown) => {
+                              setErrorMsg(formatIpcError(err));
+                            });
+                        }}
+                        className="el-btn el-btn-sm"
+                      >
+                        批量右移
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {waveformLayout !== "zoomOnly" && (
+                <WaveformCanvas
+                  mediaHash={workspace.quickHash}
+                  sampleRate={workspace.sampleRate}
+                  durationMs={workspace.durationMs ?? 0}
+                  viewStartMs={viewRange.startMs}
+                  viewEndMs={viewRange.endMs}
+                  segments={waveformSegments}
+                  activeRegion={
+                    playback?.region
+                      ? {
+                          fromMs: playback.region.fromMs ?? 0,
+                          toMs: playback.region.toMs ?? 0,
+                        }
+                      : null
+                  }
+                  playheadMsRef={playheadMsRef}
+                  isPlaying={playback?.isPlaying ?? false}
+                  playbackRate={playback?.rate ?? 1}
+                  heightPx={waveHeightPx}
+                  waveStyle={waveStyle}
+                  showSegmentBounds={showSegmentBounds}
+                  onSegmentClick={handleSegmentClick}
+                  onRegionDrag={handleRegionDrag}
+                  onSplitRequest={handleSplitRequest}
+                  onBoundaryDrag={handleBoundaryDrag}
+                />
+              )}
               <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-zinc-400">
                 <span>
                   左键拖拽：框选区间复读 · 拖拽蓝边：微调句段边界 · 右键句段：切换标记 ·
-                  Shift+点击：切分句段
+                  Shift+点击：切分句段 · Alt+W：切换视图
                 </span>
                 {playback?.region !== null && playback?.region !== undefined && (
                   <button
@@ -952,45 +1150,76 @@ export function App() {
                 )}
               </div>
 
-              {showSentenceZoom && activeSegment !== null && (
-                <div className="mt-3 border-t border-zinc-800 pt-2.5">
-                  <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2 text-xs">
-                    <span className="font-medium text-sky-300">
-                      当前句放大 · {formatMs(activeSegment.startMs ?? 0)} –{" "}
-                      {formatMs(activeSegment.endMs ?? 0)}
-                    </span>
-                    <span className="truncate text-zinc-300">
-                      {activeSegment.text.length > 0 ? activeSegment.text : t("player.noText")}
-                    </span>
-                  </div>
-                  <WaveformCanvas
-                    mediaHash={workspace.quickHash}
-                    sampleRate={workspace.sampleRate}
-                    durationMs={workspace.durationMs ?? 0}
-                    viewStartMs={Math.max(0, (activeSegment.startMs ?? 0) - 120)}
-                    viewEndMs={Math.min(
-                      Math.max(1000, workspace.durationMs ?? 1000),
-                      Math.max((activeSegment.startMs ?? 0) + 200, (activeSegment.endMs ?? 0) + 120),
-                    )}
-                    segments={waveformSegments}
-                    activeRegion={
-                      playback?.region
-                        ? {
-                            fromMs: playback.region.fromMs ?? 0,
-                            toMs: playback.region.toMs ?? 0,
-                          }
-                        : null
-                    }
-                    playheadMsRef={playheadMsRef}
-                    isPlaying={playback?.isPlaying ?? false}
-                    playbackRate={playback?.rate ?? 1}
-                    onSegmentClick={handleSegmentClick}
-                    onRegionDrag={handleRegionDrag}
-                    onSplitRequest={handleSplitRequest}
-                    onBoundaryDrag={handleBoundaryDrag}
-                  />
+              {waveformLayout === "textFocus" && activeSegment !== null && (
+                <div className="mt-3 rounded-xl border border-sky-800/50 bg-sky-950/25 px-4 py-3 text-base leading-relaxed text-zinc-100">
+                  {textRevealMode === "blind" && revealedSegId !== activeSegment.id ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRevealedSegId(activeSegment.id);
+                      }}
+                      className="text-xs text-sky-400 hover:underline"
+                    >
+                      [盲听模式已隐藏原文 · 点击临时揭示当前句]
+                    </button>
+                  ) : activeSegment.text.length > 0 ? (
+                    activeSegment.text
+                  ) : (
+                    t("player.noText")
+                  )}
                 </div>
               )}
+
+              {(waveformLayout === "dual" || waveformLayout === "zoomOnly") &&
+                activeSegment !== null && (
+                  <div className="mt-3 border-t border-zinc-800 pt-2.5">
+                    <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <span className="font-medium text-sky-300">
+                        当前句放大 · {formatMs(activeSegment.startMs ?? 0)} –{" "}
+                        {formatMs(activeSegment.endMs ?? 0)}
+                      </span>
+                      <span className="truncate text-zinc-300">
+                        {textRevealMode === "blind" && revealedSegId !== activeSegment.id
+                          ? "[盲听中 · 原文已隐藏]"
+                          : activeSegment.text.length > 0
+                            ? activeSegment.text
+                            : t("player.noText")}
+                      </span>
+                    </div>
+                    <WaveformCanvas
+                      mediaHash={workspace.quickHash}
+                      sampleRate={workspace.sampleRate}
+                      durationMs={workspace.durationMs ?? 0}
+                      viewStartMs={Math.max(0, (activeSegment.startMs ?? 0) - 120)}
+                      viewEndMs={Math.min(
+                        Math.max(1000, workspace.durationMs ?? 1000),
+                        Math.max(
+                          (activeSegment.startMs ?? 0) + 200,
+                          (activeSegment.endMs ?? 0) + 120,
+                        ),
+                      )}
+                      segments={waveformSegments}
+                      activeRegion={
+                        playback?.region
+                          ? {
+                              fromMs: playback.region.fromMs ?? 0,
+                              toMs: playback.region.toMs ?? 0,
+                            }
+                          : null
+                      }
+                      playheadMsRef={playheadMsRef}
+                      isPlaying={playback?.isPlaying ?? false}
+                      playbackRate={playback?.rate ?? 1}
+                      heightPx={waveformLayout === "zoomOnly" ? Math.max(160, waveHeightPx + 40) : waveHeightPx}
+                      waveStyle={waveStyle}
+                      showSegmentBounds={showSegmentBounds}
+                      onSegmentClick={handleSegmentClick}
+                      onRegionDrag={handleRegionDrag}
+                      onSplitRequest={handleSplitRequest}
+                      onBoundaryDrag={handleBoundaryDrag}
+                    />
+                  </div>
+                )}
             </section>
 
             <section className="flex flex-wrap items-center gap-3 rounded-xl border border-zinc-800 bg-zinc-900/70 px-4 py-3 text-sm shadow-sm">
@@ -1468,7 +1697,29 @@ export function App() {
                     })}
                   </span>
                 </h2>
-                <div className="flex items-center gap-1.5 text-xs">
+                <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                  <div className="el-group">
+                    {(
+                      [
+                        ["all", "显原文"],
+                        ["activeOnly", "仅当前句"],
+                        ["blind", "盲听隐藏"],
+                      ] as const
+                    ).map(([rm, lbl]) => (
+                      <button
+                        key={rm}
+                        type="button"
+                        data-active={textRevealMode === rm}
+                        onClick={() => {
+                          setTextRevealMode(rm);
+                          setRevealedSegId(null);
+                        }}
+                        className="el-group-btn px-2 text-[11px]"
+                      >
+                        {lbl}
+                      </button>
+                    ))}
+                  </div>
                   <button
                     type="button"
                     onClick={() => {
@@ -1532,26 +1783,39 @@ export function App() {
                           {formatMs(seg.startMs ?? 0)} – {formatMs(seg.endMs ?? 0)}
                         </span>
                         <span className="flex-1">
-                          {seg.text.length > 0
-                            ? seg.text.split(/(\s+)/).map((part, pIdx) => {
-                                const cleaned = part.replaceAll(/^[^\p{L}\p{N}']+|[^\p{L}\p{N}']+$/gu, "");
-                                if (cleaned.length === 0) {
-                                  return <span key={`${seg.id}-p-${String(pIdx)}`}>{part}</span>;
-                                }
-                                return (
-                                  <span
-                                    key={`${seg.id}-p-${String(pIdx)}`}
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      setLookupQuery(cleaned);
-                                    }}
-                                    className="cursor-pointer rounded px-0.5 hover:bg-sky-500/30 hover:text-sky-200"
-                                  >
-                                    {part}
-                                  </span>
-                                );
-                              })
-                            : t("player.noText")}
+                          {(textRevealMode === "blind" && revealedSegId !== seg.id) ||
+                          (textRevealMode === "activeOnly" && !isActive && revealedSegId !== seg.id) ? (
+                            <span
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setRevealedSegId(seg.id);
+                              }}
+                              className="cursor-pointer rounded bg-zinc-800/80 px-2 py-0.5 text-xs text-zinc-400 hover:text-sky-300"
+                            >
+                              ••• 点击揭示原文
+                            </span>
+                          ) : seg.text.length > 0 ? (
+                            seg.text.split(/(\s+)/).map((part, pIdx) => {
+                              const cleaned = part.replaceAll(/^[^\p{L}\p{N}']+|[^\p{L}\p{N}']+$/gu, "");
+                              if (cleaned.length === 0) {
+                                return <span key={`${seg.id}-p-${String(pIdx)}`}>{part}</span>;
+                              }
+                              return (
+                                <span
+                                  key={`${seg.id}-p-${String(pIdx)}`}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setLookupQuery(cleaned);
+                                  }}
+                                  className="cursor-pointer rounded px-0.5 hover:bg-sky-500/30 hover:text-sky-200"
+                                >
+                                  {part}
+                                </span>
+                              );
+                            })
+                          ) : (
+                            t("player.noText")
+                          )}
                         </span>
                       </button>
                       <div className="flex shrink-0 items-center gap-1 opacity-0 transition group-hover:opacity-100 focus-within:opacity-100">

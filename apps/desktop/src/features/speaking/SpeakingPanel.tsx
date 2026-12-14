@@ -106,7 +106,10 @@ export function SpeakingPanel({
   const [pimsleurActive, setPimsleurActive] = useState(false);
   const [waveOverlay, setWaveOverlay] = useState(false);
   const [showScoreDetails, setShowScoreDetails] = useState(false);
+  const [abComparePhase, setAbComparePhase] = useState<"off" | "ref" | "user">("off");
   const [errMsg, setErrMsg] = useState<string | null>(null);
+
+  const userAudioRef = useRef<HTMLAudioElement | null>(null);
 
   const playCursorLineRef = useRef<SVGLineElement | null>(null);
   const liveWavePathRef = useRef<SVGPathElement | null>(null);
@@ -145,6 +148,7 @@ export function SpeakingPanel({
     }
     setSelectedWordIdx(null);
     setScore(null);
+    setAbComparePhase("off");
     if (activeSegmentId === null) {
       setWords([]);
       return;
@@ -293,6 +297,44 @@ export function SpeakingPanel({
     playheadMsRef,
   ]);
 
+  useEffect(() => {
+    if (abComparePhase !== "ref" || activeSegmentId === null) return;
+    if (selectedWordStartMs !== null && selectedWordEndMs !== null) {
+      void commands.playRegion(selectedWordStartMs, selectedWordEndMs);
+    } else {
+      onPlayFromStart();
+    }
+    const spanMs =
+      selectedWordStartMs !== null && selectedWordEndMs !== null
+        ? Math.max(300, selectedWordEndMs - selectedWordStartMs)
+        : Math.max(400, activeSegmentEndMs - activeSegmentStartMs);
+    const waitMs = Math.round(spanMs / Math.max(0.3, playbackRate)) + 350;
+    const timer = window.setTimeout(() => {
+      setAbComparePhase("user");
+      const audioEl = userAudioRef.current;
+      if (audioEl !== null) {
+        audioEl.currentTime = 0;
+        void audioEl.play().catch(() => {
+          setAbComparePhase("off");
+        });
+      } else {
+        setAbComparePhase("off");
+      }
+    }, waitMs);
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [
+    abComparePhase,
+    activeSegmentId,
+    activeSegmentStartMs,
+    activeSegmentEndMs,
+    selectedWordStartMs,
+    selectedWordEndMs,
+    playbackRate,
+    onPlayFromStart,
+  ]);
+
   const refWaveData = score?.refWave ?? refWave;
   const refWavePath = useMemo(
     () => buildWaveBars(refWaveData, 600, waveOverlay ? 50 : 25, waveOverlay ? 42 : 22),
@@ -329,6 +371,7 @@ export function SpeakingPanel({
     if (scoring) return;
     setErrMsg(null);
     setScore(null);
+    setAbComparePhase("off");
     setPimsleurActive(false);
     liveWaveBufRef.current = [];
     if (liveWavePathRef.current !== null) liveWavePathRef.current.setAttribute("d", "");
@@ -690,10 +733,42 @@ export function SpeakingPanel({
           <div className="flex flex-wrap items-center gap-3 rounded bg-zinc-950/50 px-3 py-2 text-xs text-zinc-300">
             <span>{t("speaking.playMine")}</span>
             <audio
+              ref={userAudioRef}
               controls
               src={recordingAudioUrl(score.recordingId)}
+              onEnded={() => {
+                if (abComparePhase === "user") {
+                  window.setTimeout(() => {
+                    setAbComparePhase((prev) => (prev === "user" ? "ref" : prev));
+                  }, 350);
+                }
+              }}
               className="h-8 flex-1"
             />
+            <button
+              type="button"
+              onClick={() => {
+                if (abComparePhase === "off") {
+                  setAbComparePhase("ref");
+                } else {
+                  setAbComparePhase("off");
+                  if (userAudioRef.current !== null) {
+                    userAudioRef.current.pause();
+                  }
+                  if (isPlaying) {
+                    onTogglePlay();
+                  }
+                }
+              }}
+              className={`el-btn el-btn-sm ${abComparePhase !== "off" ? "el-btn-amber" : "el-btn-accent-soft"}`}
+            >
+              <Repeat className="h-3.5 w-3.5" strokeWidth={1.85} />
+              {abComparePhase === "off"
+                ? "原音 ↔ 录音交替对比"
+                : abComparePhase === "ref"
+                  ? "停止（播放原音中）"
+                  : "停止（播放录音中）"}
+            </button>
           </div>
 
           <div>

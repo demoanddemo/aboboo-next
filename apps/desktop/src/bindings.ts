@@ -18,6 +18,7 @@ export const commands = {
 	splitSegmentAt: (atMs: number | null, options?: InvokeOptions) => __TAURI_INVOKE<SegmentViewDto[]>("split_segment_at", { atMs }, options),
 	mergeNextSegment: (segmentId: string, options?: InvokeOptions) => __TAURI_INVOKE<SegmentViewDto[]>("merge_next_segment", { segmentId }, options),
 	moveSegmentBoundary: (segmentId: string, edge: string, toMs: number | null, options?: InvokeOptions) => __TAURI_INVOKE<SegmentViewDto[]>("move_segment_boundary", { segmentId, edge, toMs }, options),
+	shiftAllSegments: (deltaMs: number | null, options?: InvokeOptions) => __TAURI_INVOKE<SegmentViewDto[]>("shift_all_segments", { deltaMs }, options),
 	undoSegmentEdit: (options?: InvokeOptions) => __TAURI_INVOKE<SegmentViewDto[]>("undo_segment_edit", undefined, options),
 	redoSegmentEdit: (options?: InvokeOptions) => __TAURI_INVOKE<SegmentViewDto[]>("redo_segment_edit", undefined, options),
 	previewAutoSegment: (noiseThreshold: number, minPauseMs: number, minSegmentMs: number, allowedNoiseBursts: number, trimSilence: boolean, options?: InvokeOptions) => __TAURI_INVOKE<([(number | null), (number | null)])[]>("preview_auto_segment", { noiseThreshold, minPauseMs, minSegmentMs, allowedNoiseBursts, trimSilence }, options),

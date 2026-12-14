@@ -17,6 +17,9 @@ export function WaveformCanvas(props: WaveformProps) {
     playheadMsRef,
     isPlaying = false,
     playbackRate = 1,
+    heightPx = 120,
+    waveStyle = "envelope",
+    showSegmentBounds = true,
     onSegmentClick,
     onSplitRequest,
     onBoundaryDrag,
@@ -107,7 +110,8 @@ export function WaveformCanvas(props: WaveformProps) {
         ctx.clearRect(0, 0, cssW, cssH);
 
         // Segment blocks (visible range only — UI-UX §3 visual states)
-        for (const seg of segments) {
+        if (showSegmentBounds) {
+          for (const seg of segments) {
           if (seg.endMs < viewStartMs || seg.startMs > viewEndMs) continue;
           const x1 = msToX(seg.startMs, viewStartMs, viewEndMs, cssW);
           const x2 = msToX(seg.endMs, viewStartMs, viewEndMs, cssW);
@@ -146,6 +150,7 @@ export function WaveformCanvas(props: WaveformProps) {
               ctx.stroke();
             }
             ctx.restore();
+          }
           }
         }
 
@@ -203,6 +208,7 @@ export function WaveformCanvas(props: WaveformProps) {
           const binFrames = PEAK_BIN_FRAMES[level];
           const ampH = midY - 6;
           ctx.fillStyle = "#60a5fa";
+          ctx.strokeStyle = "#60a5fa";
           const totalBins = peaks.length / 2;
           const startBin = Math.max(0, Math.floor(((viewStartMs / 1000) * sampleRate) / binFrames));
           const endBin = Math.min(
@@ -210,11 +216,40 @@ export function WaveformCanvas(props: WaveformProps) {
             Math.ceil(((viewEndMs / 1000) * sampleRate) / binFrames),
           );
 
-          if (endBin - startBin > cssW) {
-            const pxCount = Math.max(1, Math.floor(cssW));
-            for (let x = 0; x < pxCount; x += 1) {
+          const stepPx = waveStyle === "bars" ? 3 : 1;
+          const pxCount = Math.max(1, Math.floor(cssW));
+
+          if (waveStyle === "line") {
+            ctx.lineWidth = 1.4;
+            ctx.beginPath();
+            for (let x = 0; x < pxCount; x += 2) {
               const t0 = xToMs(x, viewStartMs, viewEndMs, cssW);
-              const t1 = xToMs(x + 1, viewStartMs, viewEndMs, cssW);
+              const t1 = xToMs(x + 2, viewStartMs, viewEndMs, cssW);
+              const b0 = Math.max(startBin, Math.floor(((t0 / 1000) * sampleRate) / binFrames));
+              const b1 = Math.min(endBin, Math.max(b0 + 1, Math.ceil(((t1 / 1000) * sampleRate) / binFrames)));
+              let maxAbs = 0;
+              let signed = 0;
+              for (let b = b0; b < b1; b += 1) {
+                const lo = (peaks[b * 2] ?? 0) / 32768;
+                const hi = (peaks[b * 2 + 1] ?? 0) / 32768;
+                if (Math.abs(hi) >= maxAbs) {
+                  maxAbs = Math.abs(hi);
+                  signed = hi;
+                }
+                if (Math.abs(lo) > maxAbs) {
+                  maxAbs = Math.abs(lo);
+                  signed = lo;
+                }
+              }
+              const y = midY - signed * ampH;
+              if (x === 0) ctx.moveTo(x, y);
+              else ctx.lineTo(x, y);
+            }
+            ctx.stroke();
+          } else if (endBin - startBin > cssW || waveStyle === "bars") {
+            for (let x = 0; x < pxCount; x += stepPx) {
+              const t0 = xToMs(x, viewStartMs, viewEndMs, cssW);
+              const t1 = xToMs(x + stepPx, viewStartMs, viewEndMs, cssW);
               const b0 = Math.max(startBin, Math.floor(((t0 / 1000) * sampleRate) / binFrames));
               const b1 = Math.min(endBin, Math.max(b0 + 1, Math.ceil(((t1 / 1000) * sampleRate) / binFrames)));
               let minVal = 1;
@@ -225,9 +260,13 @@ export function WaveformCanvas(props: WaveformProps) {
                 if (lo < minVal) minVal = lo;
                 if (hi > maxVal) maxVal = hi;
               }
+              if (minVal > maxVal) {
+                minVal = 0;
+                maxVal = 0;
+              }
               const yTop = midY - maxVal * ampH;
               const yBot = midY - minVal * ampH;
-              ctx.fillRect(x, yTop, 1, Math.max(1, yBot - yTop));
+              ctx.fillRect(x, yTop, waveStyle === "bars" ? 2 : 1, Math.max(1, yBot - yTop));
             }
           } else {
             for (let b = startBin; b < endBin; b += 1) {
@@ -306,8 +345,10 @@ export function WaveformCanvas(props: WaveformProps) {
     playheadMsRef,
     sampleRate,
     segments,
+    showSegmentBounds,
     viewEndMs,
     viewStartMs,
+    waveStyle,
   ]);
 
   const dragRef = useRef<
@@ -459,7 +500,13 @@ export function WaveformCanvas(props: WaveformProps) {
   return (
     <canvas
       ref={canvasRef}
-      style={{ width: "100%", height: "120px", display: "block", cursor: "crosshair", touchAction: "none" }}
+      style={{
+        width: "100%",
+        height: `${String(heightPx)}px`,
+        display: "block",
+        cursor: "crosshair",
+        touchAction: "none",
+      }}
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
