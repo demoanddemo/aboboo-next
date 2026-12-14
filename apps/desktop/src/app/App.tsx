@@ -6,6 +6,7 @@ import {
   AlignLeft,
   BookMarked,
   BookOpen,
+  ChevronsLeft,
   FolderOpen,
   Gauge,
   GitMerge,
@@ -19,6 +20,7 @@ import {
   Pause,
   PenLine,
   Play,
+  Presentation,
   Redo2,
   RotateCcw,
   Scissors,
@@ -121,6 +123,7 @@ export function App() {
     return "dark";
   });
   const [showShortcuts, setShowShortcuts] = useState(false);
+  const [showSlideMode, setShowSlideMode] = useState(false);
   const [waveformLayout, setWaveformLayout] = useState<"dual" | "zoomOnly" | "textFocus">("dual");
   const [showWaveSettings, setShowWaveSettings] = useState(false);
   const [waveHeightPx, setWaveHeightPx] = useState(120);
@@ -151,9 +154,19 @@ export function App() {
         setWaveformLayout((prev) =>
           prev === "dual" ? "zoomOnly" : prev === "zoomOnly" ? "textFocus" : "dual",
         );
+      } else if (ev.altKey && ev.key.toLowerCase() === "s") {
+        ev.preventDefault();
+        setShowSlideMode((v) => !v);
+      } else if (ev.key === "Home") {
+        ev.preventDefault();
+        void commands.clickWaveform(0, "left", false, 0).then((snap) => {
+          playheadMsRef.current = snap.posMs ?? 0;
+          setPlayback(snap);
+        });
       } else if (ev.key === "Escape") {
         setShowShortcuts(false);
         setShowWaveSettings(false);
+        setShowSlideMode(false);
       }
     };
     window.addEventListener("keydown", onKey);
@@ -919,6 +932,17 @@ export function App() {
                   </div>
                   <button
                     type="button"
+                    title="沉浸式幻灯片模式 (Alt+S)"
+                    onClick={() => {
+                      setShowSlideMode(true);
+                    }}
+                    className="el-btn el-btn-sm el-btn-accent-soft"
+                  >
+                    <Presentation className="h-3.5 w-3.5" strokeWidth={1.85} />
+                    幻灯片
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => {
                       setShowWaveSettings((v) => !v);
                     }}
@@ -1240,6 +1264,24 @@ export function App() {
               </button>
 
               <div className="el-group">
+                <button
+                  type="button"
+                  title="回到全文开头 (Home)"
+                  onClick={() => {
+                    const firstStart = workspace.segments[0]?.startMs ?? 0;
+                    void commands
+                      .clickWaveform(firstStart, "left", false, workspace.segments.length > 0 ? 0 : null)
+                      .then(applyPlayback);
+                    setViewRange((prev) => {
+                      const span = prev.endMs - prev.startMs;
+                      return { startMs: 0, endMs: Math.min(workspace.durationMs ?? span, span) };
+                    });
+                  }}
+                  className="el-group-btn"
+                >
+                  <ChevronsLeft className="h-3.5 w-3.5" strokeWidth={1.85} />
+                  开头
+                </button>
                 <button
                   type="button"
                   title={`${t("player.prevSegment")} ([)`}
@@ -1881,6 +1923,168 @@ export function App() {
           </button>
         </div>
       </footer>
+
+      {showSlideMode && workspace !== null && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="幻灯片精听模式"
+          className="fixed inset-0 z-50 flex flex-col justify-between bg-zinc-950/95 p-6 backdrop-blur-md"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-zinc-800/80 pb-3 text-xs text-zinc-400">
+            <div className="flex items-center gap-3">
+              <span className="font-semibold text-zinc-100">{workspace.title}</span>
+              <span className="rounded-full border border-sky-700/60 bg-sky-950/60 px-2.5 py-0.5 font-mono text-sky-300">
+                第{" "}
+                {String(
+                  Math.max(1, workspace.segments.findIndex((s) => s.id === activeSegmentId) + 1),
+                )}{" "}
+                / {String(workspace.segments.length)} 句
+              </span>
+            </div>
+            <div className="flex items-center gap-2">
+              <div className="el-group">
+                <button
+                  type="button"
+                  data-active={textRevealMode !== "blind"}
+                  onClick={() => {
+                    setTextRevealMode("all");
+                  }}
+                  className="el-group-btn px-2.5 text-[11px]"
+                >
+                  显原文
+                </button>
+                <button
+                  type="button"
+                  data-active={textRevealMode === "blind"}
+                  onClick={() => {
+                    setTextRevealMode("blind");
+                    setRevealedSegId(null);
+                  }}
+                  className="el-group-btn px-2.5 text-[11px]"
+                >
+                  盲听隐藏
+                </button>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowSlideMode(false);
+                }}
+                className="el-btn el-btn-sm"
+              >
+                Esc 退出幻灯片
+              </button>
+            </div>
+          </div>
+
+          <div className="mx-auto flex max-w-4xl flex-1 flex-col items-center justify-center gap-6 px-4 text-center">
+            {activeSegment === null ? (
+              <p className="text-lg text-zinc-500">{t("player.noText")}</p>
+            ) : textRevealMode === "blind" && revealedSegId !== activeSegment.id ? (
+              <button
+                type="button"
+                onClick={() => {
+                  setRevealedSegId(activeSegment.id);
+                }}
+                className="el-btn el-btn-accent-soft h-11 px-6 text-sm"
+              >
+                盲听模式已隐藏原文 · 点击临时揭示当前句
+              </button>
+            ) : (
+              <>
+                <p className="text-2xl font-medium leading-relaxed tracking-tight text-zinc-50 sm:text-4xl">
+                  {activeSegment.text.length > 0
+                    ? activeSegment.text.split(/(\s+)/).map((part, pIdx) => {
+                        const cleaned = part.replaceAll(/^[^\p{L}\p{N}']+|[^\p{L}\p{N}']+$/gu, "");
+                        if (cleaned.length === 0) {
+                          return <span key={`slide-p-${String(pIdx)}`}>{part}</span>;
+                        }
+                        return (
+                          <span
+                            key={`slide-p-${String(pIdx)}`}
+                            onClick={() => {
+                              setLookupQuery(cleaned);
+                            }}
+                            className="cursor-pointer rounded px-1 transition hover:bg-sky-500/30 hover:text-sky-200"
+                          >
+                            {part}
+                          </span>
+                        );
+                      })
+                    : t("player.noText")}
+                </p>
+                {activeSegment.translation.length > 0 && (
+                  <p className="max-w-3xl text-base leading-relaxed text-zinc-400 sm:text-xl">
+                    {activeSegment.translation}
+                  </p>
+                )}
+              </>
+            )}
+          </div>
+
+          <div className="mx-auto flex flex-wrap items-center justify-center gap-3 rounded-2xl border border-zinc-800 bg-zinc-900/90 px-5 py-3 shadow-2xl">
+            <button
+              type="button"
+              title="回到开头 (Home)"
+              onClick={() => {
+                const firstStart = workspace.segments[0]?.startMs ?? 0;
+                void commands
+                  .clickWaveform(firstStart, "left", false, workspace.segments.length > 0 ? 0 : null)
+                  .then(applyPlayback);
+              }}
+              className="el-btn el-btn-sm"
+            >
+              <ChevronsLeft className="h-3.5 w-3.5" strokeWidth={1.85} />
+              开头
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                void runRepeatAction("segment.prev");
+              }}
+              className="el-btn el-btn-sm"
+            >
+              <SkipBack className="h-3.5 w-3.5" strokeWidth={1.85} />
+              {t("player.prevSegment")}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                void runRepeatAction("transport.toggle");
+              }}
+              className="el-btn el-btn-play"
+            >
+              {playback?.isPlaying ? (
+                <Pause className="h-4 w-4 fill-current" strokeWidth={2} />
+              ) : (
+                <Play className="h-4 w-4 fill-current" strokeWidth={2} />
+              )}
+              {playback?.isPlaying ? "暂停" : "播放"}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                void runRepeatAction("seek.regionStart");
+              }}
+              className="el-btn el-btn-sm"
+            >
+              <RotateCcw className="h-3.5 w-3.5" strokeWidth={1.85} />
+              {t("player.regionStart")}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                void runRepeatAction("segment.next");
+              }}
+              className="el-btn el-btn-sm"
+            >
+              {t("player.nextSegment")}
+              <SkipForward className="h-3.5 w-3.5" strokeWidth={1.85} />
+            </button>
+          </div>
+        </div>
+      )}
 
       {showShortcuts && (
         <div
