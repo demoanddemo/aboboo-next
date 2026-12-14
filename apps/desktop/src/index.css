@@ -288,23 +288,75 @@ select:hover {
   border-color: rgba(56, 189, 248, 0.5);
 }
 
-/* Light Theme Compatibility Overrides */
-[data-theme="light"] .bg-zinc-950,
-[data-theme="light"] .bg-zinc-900,
-[data-theme="light"] .bg-zinc-900\/70,
-[data-theme="light"] .bg-zinc-900\/50,
-[data-theme="light"] .bg-zinc-900\/40,
-[data-theme="light"] .bg-zinc-950\/70,
-[data-theme="light"] .bg-zinc-950\/60,
-[data-theme="light"] .bg-zinc-950\/50 {
+/* Light Theme Comprehensive Overrides (WCAG AA contrast + zero dark leaks) */
+[data-theme="light"] [class*="bg-zinc-950"] {
+  background-color: var(--el-surface-muted) !important;
+}
+
+[data-theme="light"] [class*="bg-zinc-900"] {
   background-color: var(--el-surface) !important;
 }
 
-[data-theme="light"] .border-zinc-800,
-[data-theme="light"] .border-zinc-700 {
-  border-color: var(--el-border) !important;
+[data-theme="light"] [class*="bg-zinc-800"] {
+  background-color: #e2e8f0 !important;
 }
 
+[data-theme="light"] input[type="text"],
+[data-theme="light"] textarea {
+  background-color: #ffffff !important;
+  color: var(--el-text) !important;
+  border-color: var(--el-border-strong) !important;
+}
+
+[data-theme="light"] [class*="border-zinc-8"],
+[data-theme="light"] [class*="border-zinc-7"] {
+  border-color: var(--el-border-strong) !important;
+}
+
+[data-theme="light"] [class*="bg-sky-950"] {
+  background-color: #e0f2fe !important;
+}
+
+[data-theme="light"] [class*="border-sky-7"],
+[data-theme="light"] [class*="border-sky-8"] {
+  border-color: #7dd3fc !important;
+}
+
+[data-theme="light"] [class*="bg-emerald-950"] {
+  background-color: #ecfdf5 !important;
+}
+
+[data-theme="light"] [class*="border-emerald-7"],
+[data-theme="light"] [class*="border-emerald-8"] {
+  border-color: #6ee7b7 !important;
+}
+
+[data-theme="light"] [class*="bg-amber-950"] {
+  background-color: #fffbeb !important;
+}
+
+[data-theme="light"] [class*="border-amber-7"],
+[data-theme="light"] [class*="border-amber-8"] {
+  border-color: #fcd34d !important;
+}
+
+[data-theme="light"] [class*="bg-rose-950"] {
+  background-color: #fff1f2 !important;
+}
+
+[data-theme="light"] [class*="border-rose-8"] {
+  border-color: #fda4af !important;
+}
+
+[data-theme="light"] [class*="bg-violet-950"] {
+  background-color: #f5f3ff !important;
+}
+
+[data-theme="light"] [class*="border-violet-8"] {
+  border-color: #c4b5fd !important;
+}
+
+[data-theme="light"] .text-zinc-50,
 [data-theme="light"] .text-zinc-100,
 [data-theme="light"] .text-zinc-200 {
   color: var(--el-text) !important;
@@ -319,8 +371,37 @@ select:hover {
   color: var(--el-text-subtle) !important;
 }
 
+[data-theme="light"] .text-sky-100,
+[data-theme="light"] .text-sky-200,
+[data-theme="light"] .text-sky-300,
+[data-theme="light"] .text-sky-400 {
+  color: #0369a1 !important;
+}
+
+[data-theme="light"] .text-emerald-200,
+[data-theme="light"] .text-emerald-300,
+[data-theme="light"] .text-emerald-400 {
+  color: #047857 !important;
+}
+
+[data-theme="light"] .text-amber-300,
+[data-theme="light"] .text-amber-400 {
+  color: #b45309 !important;
+}
+
+[data-theme="light"] .text-rose-300,
+[data-theme="light"] .text-rose-400 {
+  color: #be123c !important;
+}
+
+[data-theme="light"] .text-violet-300,
+[data-theme="light"] .text-violet-400 {
+  color: #6d28d9 !important;
+}
+
 [data-theme="light"] .hover\:bg-zinc-800:hover,
-[data-theme="light"] .hover\:bg-zinc-800\/70:hover {
+[data-theme="light"] .hover\:bg-zinc-800\/70:hover,
+[data-theme="light"] .hover\:bg-zinc-800\/40:hover {
   background-color: var(--el-surface-muted) !important;
 }
 
