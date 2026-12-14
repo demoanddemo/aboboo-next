@@ -509,6 +509,30 @@ impl AppService {
         commit_segment_edit(&mut self.storage, session, next_list, op)
     }
 
+    /// Moves a segment's `"start"` or `"end"` boundary to `to_ms` with undo/redo & persistence.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AppServiceError`] if no session is open, the segment is missing, or the new boundary is invalid.
+    pub fn move_segment_boundary(
+        &mut self,
+        segment_id: &str,
+        edge: &str,
+        to_ms: i64,
+    ) -> Result<Vec<SegmentDto>, AppServiceError> {
+        let id = parse_segment_id(segment_id)?;
+        let session = self
+            .session
+            .as_mut()
+            .ok_or(AppServiceError::NoActiveSession)?;
+        let (next_list, op) = if edge == "start" {
+            session.segments.move_start(id, Ms(to_ms))?
+        } else {
+            session.segments.move_end(id, Ms(to_ms))?
+        };
+        commit_segment_edit(&mut self.storage, session, next_list, op)
+    }
+
     /// Undoes the last segment edit (`Mod+Z`, `T-203`).
     ///
     /// # Errors

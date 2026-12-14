@@ -450,6 +450,21 @@ export function App() {
       });
   };
 
+  const handleBoundaryDrag = (ev: {
+    segmentId: string;
+    edge: "start" | "end";
+    toMs: number;
+    phase: "move" | "commit";
+  }): void => {
+    if (workspace === null || ev.phase !== "commit") return;
+    void commands
+      .moveSegmentBoundary(ev.segmentId, ev.edge, ev.toMs)
+      .then(updateSegments)
+      .catch((err: unknown) => {
+        setErrorMsg(formatIpcError(err));
+      });
+  };
+
   const zoom = (factor: number): void => {
     if (workspace === null) return;
     const totalDur = workspace.durationMs ?? 1000;
@@ -878,9 +893,13 @@ export function App() {
                 onSegmentClick={handleSegmentClick}
                 onRegionDrag={handleRegionDrag}
                 onSplitRequest={handleSplitRequest}
+                onBoundaryDrag={handleBoundaryDrag}
               />
               <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-zinc-400">
-                <span>左键拖拽：框选区间复读 · 右键句段：切换标记 · Shift+点击：切分句段</span>
+                <span>
+                  左键拖拽：框选区间复读 · 拖拽蓝边：微调句段边界 · 右键句段：切换标记 ·
+                  Shift+点击：切分句段
+                </span>
                 {playback?.region !== null && playback?.region !== undefined && (
                   <button
                     type="button"
@@ -935,6 +954,7 @@ export function App() {
                     onSegmentClick={handleSegmentClick}
                     onRegionDrag={handleRegionDrag}
                     onSplitRequest={handleSplitRequest}
+                    onBoundaryDrag={handleBoundaryDrag}
                   />
                 </div>
               )}

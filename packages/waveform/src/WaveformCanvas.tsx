@@ -54,18 +54,40 @@ export function WaveformCanvas(props: WaveformProps) {
     updateSize();
 
     let rafId = 0;
-    let lastTimestamp = performance.now();
-    let interpolatedMs = playheadMsRef.current;
+    let lastObservedTick = playheadMsRef.current;
+    let lastTickTime = performance.now();
+    const highlightedSeg = segments.find((s) => s.highlighted === true) ?? null;
 
     const draw = (now: number): void => {
-      const dt = now - lastTimestamp;
-      lastTimestamp = now;
-
       const latestTick = playheadMsRef.current;
-      if (Math.abs(latestTick - interpolatedMs) > 40 || !isPlaying) {
-        interpolatedMs = latestTick;
+      if (latestTick !== lastObservedTick) {
+        lastObservedTick = latestTick;
+        lastTickTime = now;
+      }
+
+      let interpolatedMs = lastObservedTick;
+      if (isPlaying && now - lastTickTime <= 120) {
+        const extra = Math.min(55, Math.max(0, (now - lastTickTime) * playbackRate));
+        interpolatedMs = lastObservedTick + extra;
+      }
+
+      if (
+        activeRegion !== null &&
+        lastObservedTick >= activeRegion.fromMs - 50 &&
+        lastObservedTick <= activeRegion.toMs + 50
+      ) {
+        interpolatedMs = Math.max(activeRegion.fromMs, Math.min(activeRegion.toMs, interpolatedMs));
+      } else if (
+        highlightedSeg !== null &&
+        lastObservedTick >= highlightedSeg.startMs - 50 &&
+        lastObservedTick <= highlightedSeg.endMs + 50
+      ) {
+        interpolatedMs = Math.max(
+          highlightedSeg.startMs,
+          Math.min(highlightedSeg.endMs, interpolatedMs),
+        );
       } else {
-        interpolatedMs = Math.min(durationMs, interpolatedMs + dt * playbackRate);
+        interpolatedMs = Math.max(0, Math.min(durationMs, interpolatedMs));
       }
 
       const ctx = canvas.getContext("2d");
@@ -229,6 +251,20 @@ export function WaveformCanvas(props: WaveformProps) {
           ctx.fillText(`${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`, tx + 3, 11);
         }
 
+        // Live drag boundary preview
+        const boundaryPreview = boundaryPreviewRef.current;
+        if (boundaryPreview !== null) {
+          const bx = msToX(boundaryPreview, viewStartMs, viewEndMs, cssW);
+          ctx.strokeStyle = "#38bdf8";
+          ctx.lineWidth = 2;
+          ctx.setLineDash([4, 3]);
+          ctx.beginPath();
+          ctx.moveTo(bx, 0);
+          ctx.lineTo(bx, cssH);
+          ctx.stroke();
+          ctx.setLineDash([]);
+        }
+
         // Playhead
         const px = msToX(interpolatedMs, viewStartMs, viewEndMs, cssW);
         if (px >= 0 && px <= cssW) {
@@ -270,6 +306,7 @@ export function WaveformCanvas(props: WaveformProps) {
     | null
   >(null);
   const dragPreviewRef = useRef<{ fromMs: number; toMs: number } | null>(null);
+  const boundaryPreviewRef = useRef<number | null>(null);
 
   const clientXToMs = (clientX: number): { ms: number; x: number; width: number } => {
     const canvas = canvasRef.current;
@@ -313,6 +350,7 @@ export function WaveformCanvas(props: WaveformProps) {
     const drag = dragRef.current;
     if (drag?.kind === "boundary" && onBoundaryDrag !== undefined) {
       const { ms } = clientXToMs(e.clientX);
+      boundaryPreviewRef.current = ms;
       onBoundaryDrag({ segmentId: drag.segmentId, edge: drag.edge, toMs: ms, phase: "move" });
     } else if (drag?.kind === "region") {
       const { ms } = clientXToMs(e.clientX);
@@ -324,6 +362,14 @@ export function WaveformCanvas(props: WaveformProps) {
       } else {
         dragPreviewRef.current = null;
       }
+    } else if (onBoundaryDrag !== undefined && canvasRef.current !== null) {
+      const { x, width } = clientXToMs(e.clientX);
+      const nearEdge = segments.some((seg) => {
+        const sx = msToX(seg.startMs, viewStartMs, viewEndMs, width);
+        const ex = msToX(seg.endMs, viewStartMs, viewEndMs, width);
+        return Math.abs(x - sx) <= BOUNDARY_HIT_PX || Math.abs(x - ex) <= BOUNDARY_HIT_PX;
+      });
+      canvasRef.current.style.cursor = nearEdge ? "col-resize" : "crosshair";
     }
   };
 
@@ -332,6 +378,7 @@ export function WaveformCanvas(props: WaveformProps) {
     const drag = dragRef.current;
     dragRef.current = null;
     dragPreviewRef.current = null;
+    boundaryPreviewRef.current = null;
 
     if (drag?.kind === "boundary") {
       onBoundaryDrag?.({ segmentId: drag.segmentId, edge: drag.edge, toMs: ms, phase: "commit" });
@@ -365,6 +412,7 @@ export function WaveformCanvas(props: WaveformProps) {
       onMouseLeave={() => {
         dragRef.current = null;
         dragPreviewRef.current = null;
+        boundaryPreviewRef.current = null;
       }}
       onContextMenu={(e) => {
         e.preventDefault();
