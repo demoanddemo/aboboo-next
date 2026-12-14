@@ -525,11 +525,9 @@ impl AppService {
             .session
             .as_mut()
             .ok_or(AppServiceError::NoActiveSession)?;
-        let (next_list, op) = if edge == "start" {
-            session.segments.move_start(id, Ms(to_ms))?
-        } else {
-            session.segments.move_end(id, Ms(to_ms))?
-        };
+        let (next_list, op) = session
+            .segments
+            .adjust_boundary(id, edge == "start", Ms(to_ms))?;
         commit_segment_edit(&mut self.storage, session, next_list, op)
     }
 

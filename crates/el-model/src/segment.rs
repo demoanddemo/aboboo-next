@@ -538,6 +538,71 @@ impl SegmentList {
         Ok((next, op))
     }
 
+    /// Adjusts `id`'s start (`is_start == true`) or end (`is_start == false`) boundary to `to`,
+    /// automatically pushing/pulling the adjacent segment's touching boundary within safe bounds
+    /// so dragging across an adjacent edge never fails with `OverlappingSegments`.
+    ///
+    /// # Errors
+    /// Returns [`ModelError`] if `id` is not found or the resulting bounds are still invalid.
+    pub fn adjust_boundary(
+        &self,
+        id: SegmentId,
+        is_start: bool,
+        to: Ms,
+    ) -> Result<(Self, EditOp), ModelError> {
+        const MIN_SEG_MS: i64 = 50;
+        let idx = self.index_of(id)?;
+        let cur = &self.segments[idx];
+
+        if is_start {
+            let max_start = (cur.end.0 - MIN_SEG_MS).max(cur.start.0);
+            let min_start = if idx > 0 {
+                (self.segments[idx - 1].start.0 + MIN_SEG_MS).min(cur.start.0)
+            } else {
+                0
+            };
+            let clamped = Ms(to.0.clamp(min_start, max_start));
+            if idx > 0 && clamped.0 < self.segments[idx - 1].end.0 {
+                let mut prev = self.segments[idx - 1].clone();
+                let mut updated = cur.clone();
+                prev.end = clamped;
+                updated.start = clamped;
+                let op = EditOp {
+                    index: idx - 1,
+                    removed: vec![self.segments[idx - 1].clone(), cur.clone()],
+                    inserted: vec![prev, updated],
+                };
+                let next = self.apply(&op)?;
+                Ok((next, op))
+            } else {
+                self.move_start(id, clamped)
+            }
+        } else {
+            let min_end = (cur.start.0 + MIN_SEG_MS).min(cur.end.0);
+            let max_end = if idx + 1 < self.segments.len() {
+                (self.segments[idx + 1].end.0 - MIN_SEG_MS).max(cur.end.0)
+            } else {
+                self.media_duration.0
+            };
+            let clamped = Ms(to.0.clamp(min_end, max_end));
+            if idx + 1 < self.segments.len() && clamped.0 > self.segments[idx + 1].start.0 {
+                let mut updated = cur.clone();
+                let mut next_seg = self.segments[idx + 1].clone();
+                updated.end = clamped;
+                next_seg.start = clamped;
+                let op = EditOp {
+                    index: idx,
+                    removed: vec![cur.clone(), self.segments[idx + 1].clone()],
+                    inserted: vec![updated, next_seg],
+                };
+                let next = self.apply(&op)?;
+                Ok((next, op))
+            } else {
+                self.move_end(id, clamped)
+            }
+        }
+    }
+
     /// Inserts a new [`Segment`] into the list in sorted position.
     ///
     /// # Errors
