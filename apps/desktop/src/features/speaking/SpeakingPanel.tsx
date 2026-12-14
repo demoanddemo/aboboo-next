@@ -1,3 +1,14 @@
+import {
+  Mic,
+  Pause,
+  Play,
+  Radio,
+  Repeat,
+  SkipBack,
+  SkipForward,
+  Square,
+  X,
+} from "lucide-react";
 import { type RefObject, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
@@ -408,42 +419,43 @@ export function SpeakingPanel({
   return (
     <section className="flex flex-col gap-4 rounded-lg border border-zinc-800 bg-zinc-900/70 p-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2.5">
           <h2 className="text-sm font-semibold text-zinc-200">{t("speaking.title")}</h2>
-          <button
-            type="button"
-            disabled={recording || scoring}
-            onClick={onPrevSegment}
-            className="rounded border border-zinc-700 px-2 py-0.5 text-xs text-zinc-300 hover:bg-zinc-800 disabled:opacity-40"
-          >
-            {t("player.prevSegment")}
-          </button>
-          <button
-            type="button"
-            disabled={recording || scoring}
-            onClick={onNextSegment}
-            className="rounded border border-zinc-700 px-2 py-0.5 text-xs text-zinc-300 hover:bg-zinc-800 disabled:opacity-40"
-          >
-            {t("player.nextSegment")}
-          </button>
+          <div className="el-group">
+            <button
+              type="button"
+              disabled={recording || scoring}
+              onClick={onPrevSegment}
+              className="el-group-btn"
+            >
+              <SkipBack className="h-3.5 w-3.5" strokeWidth={1.85} />
+              {t("player.prevSegment")}
+            </button>
+            <button
+              type="button"
+              disabled={recording || scoring}
+              onClick={onNextSegment}
+              className="el-group-btn"
+            >
+              {t("player.nextSegment")}
+              <SkipForward className="h-3.5 w-3.5" strokeWidth={1.85} />
+            </button>
+          </div>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <div className="flex items-center gap-1 rounded border border-zinc-800 bg-zinc-950/60 px-1.5 py-0.5">
-            <span className="px-1 text-[11px] text-zinc-400">{t("speaking.speed")}</span>
+          <div className="el-group">
+            <span className="px-2 text-[11px] text-zinc-400">{t("speaking.speed")}</span>
             {SPEED_PRESETS.map((r) => {
               const active = Math.abs(playbackRate - r) < 0.02;
               return (
                 <button
                   key={String(r)}
                   type="button"
+                  data-active={active}
                   onClick={() => {
                     onRateChange(r);
                   }}
-                  className={`rounded px-1.5 py-0.5 text-[11px] font-medium transition ${
-                    active
-                      ? "bg-sky-600 text-white"
-                      : "text-zinc-300 hover:bg-zinc-800"
-                  }`}
+                  className="el-group-btn px-2 text-[11px]"
                 >
                   {r}x
                 </button>
@@ -460,23 +472,21 @@ export function SpeakingPanel({
                 return next;
               });
             }}
-            className={`rounded px-3 py-1 text-xs font-medium ${
-              pimsleurActive
-                ? "bg-amber-500 text-zinc-950"
-                : "border border-zinc-700 text-zinc-200 hover:bg-zinc-800"
-            }`}
+            className={`el-btn ${pimsleurActive ? "el-btn-amber" : ""}`}
           >
+            <Repeat className="h-3.5 w-3.5" strokeWidth={1.85} />
             {pimsleurActive ? t("speaking.pimsleurStop") : t("speaking.pimsleurStart")}
           </button>
           <button
             type="button"
             onClick={handlePlayPause}
-            className={`rounded px-3 py-1 text-xs font-medium transition ${
-              isPlaying
-                ? "bg-amber-500/20 border border-amber-500/60 text-amber-300 hover:bg-amber-500/30"
-                : "border border-zinc-700 text-zinc-200 hover:bg-zinc-800"
-            }`}
+            className={`el-btn ${isPlaying ? "el-btn-amber" : ""}`}
           >
+            {isPlaying ? (
+              <Pause className="h-3.5 w-3.5 fill-current" strokeWidth={1.85} />
+            ) : (
+              <Play className="h-3.5 w-3.5 fill-current" strokeWidth={1.85} />
+            )}
             {playBtnLabel}
           </button>
           {!recording ? (
@@ -487,8 +497,9 @@ export function SpeakingPanel({
                 onClick={() => {
                   handleStart(true);
                 }}
-                className="rounded bg-sky-600 px-3 py-1 text-xs font-medium text-white hover:bg-sky-500 disabled:opacity-50"
+                className="el-btn el-btn-primary"
               >
+                <Radio className="h-3.5 w-3.5" strokeWidth={1.85} />
                 {scoring ? "评分中..." : t("speaking.shadowStart")}
               </button>
               <button
@@ -497,8 +508,9 @@ export function SpeakingPanel({
                 onClick={() => {
                   handleStart(false);
                 }}
-                className="rounded bg-rose-600 px-3 py-1 text-xs font-medium text-white hover:bg-rose-500 disabled:opacity-50"
+                className="el-btn el-btn-danger"
               >
+                <Mic className="h-3.5 w-3.5" strokeWidth={1.85} />
                 {t("speaking.startRecord")}
               </button>
             </>
@@ -507,15 +519,17 @@ export function SpeakingPanel({
               <button
                 type="button"
                 onClick={handleCancelRecording}
-                className="rounded border border-zinc-700 px-2.5 py-1 text-xs text-zinc-300 hover:bg-zinc-800"
+                className="el-btn"
               >
+                <X className="h-3.5 w-3.5" strokeWidth={1.85} />
                 取消
               </button>
               <button
                 type="button"
                 onClick={handleStopAndScore}
-                className="rounded bg-emerald-600 px-3 py-1 text-xs font-medium text-white hover:bg-emerald-500"
+                className="el-btn el-btn-play"
               >
+                <Square className="h-3.5 w-3.5 fill-current" strokeWidth={1.85} />
                 {t("speaking.stopAndScore")}
               </button>
             </>

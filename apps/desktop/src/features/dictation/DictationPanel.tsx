@@ -1,3 +1,4 @@
+import { CheckCircle2, Play, SkipBack, SkipForward } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { commands, type DictationCheckDto, type SegmentViewDto } from "../../bindings.js";
@@ -107,26 +108,30 @@ export function DictationPanel({
         <div className="flex flex-wrap items-center gap-2 text-xs">
           {mode === "sentence" ? (
             <>
-              <button
-                type="button"
-                onClick={onPrevSegment}
-                className="rounded border border-zinc-700 px-2.5 py-1 text-zinc-200 hover:bg-zinc-800"
-              >
-                {t("player.prevSegment")}
-              </button>
-              <button
-                type="button"
-                onClick={onNextSegment}
-                className="rounded border border-zinc-700 px-2.5 py-1 text-zinc-200 hover:bg-zinc-800"
-              >
-                {t("player.nextSegment")}
-              </button>
+              <div className="el-group">
+                <button
+                  type="button"
+                  onClick={onPrevSegment}
+                  className="el-group-btn"
+                >
+                  <SkipBack className="h-3.5 w-3.5" strokeWidth={1.85} />
+                  {t("player.prevSegment")}
+                </button>
+                <button
+                  type="button"
+                  onClick={onNextSegment}
+                  className="el-group-btn"
+                >
+                  {t("player.nextSegment")}
+                  <SkipForward className="h-3.5 w-3.5" strokeWidth={1.85} />
+                </button>
+              </div>
             </>
           ) : (
             <button
               type="button"
               onClick={onContinuousMode}
-              className="rounded border border-zinc-700 px-2.5 py-1 text-zinc-200 hover:bg-zinc-800"
+              className="el-btn el-btn-sm"
             >
               {t("dictation.continuousPlay")}
             </button>
@@ -134,8 +139,9 @@ export function DictationPanel({
           <button
             type="button"
             onClick={onReplay}
-            className="rounded border border-zinc-700 px-3 py-1 text-zinc-200 hover:bg-zinc-800"
+            className="el-btn el-btn-sm"
           >
+            <Play className="h-3.5 w-3.5 fill-current" strokeWidth={1.85} />
             {t("player.playPause")}
           </button>
         </div>
@@ -198,8 +204,9 @@ export function DictationPanel({
         <button
           type="button"
           onClick={handleCheck}
-          className="rounded-md bg-sky-600 px-4 py-1.5 text-sm font-medium text-white hover:bg-sky-500"
+          className="el-btn el-btn-primary h-9 px-4 text-sm"
         >
+          <CheckCircle2 className="h-4 w-4" strokeWidth={1.85} />
           {mode === "sentence" ? t("dictation.check") : t("dictation.checkFull")}
         </button>
         {result !== null && (

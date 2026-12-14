@@ -2,6 +2,39 @@ import { getDefaultBindings, type KeyBinding, resolveKeyEvent } from "@echoloop/
 import type { SegmentClickEvent, WaveformSegment } from "@echoloop/waveform";
 import { WaveformCanvas } from "@echoloop/waveform";
 import { listen } from "@tauri-apps/api/event";
+import {
+  AlignLeft,
+  BookMarked,
+  BookOpen,
+  FolderOpen,
+  Gauge,
+  GitMerge,
+  Globe,
+  Headphones,
+  Keyboard,
+  ListPlus,
+  Maximize2,
+  Mic,
+  Moon,
+  Pause,
+  PenLine,
+  Play,
+  Redo2,
+  RotateCcw,
+  Scissors,
+  Settings,
+  SkipBack,
+  SkipForward,
+  SlidersHorizontal,
+  Sparkles,
+  Star,
+  Sun,
+  Undo2,
+  Volume2,
+  Wrench,
+  ZoomIn,
+  ZoomOut,
+} from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
@@ -435,20 +468,27 @@ export function App() {
           <p className="text-xs text-zinc-400">{t("app.subtitle")}</p>
         </div>
 
-        <nav className="flex items-center gap-1 rounded-lg border border-zinc-800 bg-zinc-900 p-1 text-xs">
-          {(["listen", "dictation", "speaking", "tools", "library", "settings"] as const).map((tab) => (
+        <nav className="el-group">
+          {(
+            [
+              ["listen", Headphones],
+              ["dictation", PenLine],
+              ["speaking", Mic],
+              ["tools", Wrench],
+              ["library", BookMarked],
+              ["settings", Settings],
+            ] as const
+          ).map(([tab, Icon]) => (
             <button
               key={tab}
               type="button"
+              data-active={activeTab === tab}
               onClick={() => {
                 setActiveTab(tab);
               }}
-              className={`shrink-0 whitespace-nowrap rounded-md px-3 py-1.5 font-medium transition ${
-                activeTab === tab
-                  ? "bg-sky-600 text-white"
-                  : "text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200"
-              }`}
+              className="el-group-btn"
             >
+              <Icon className="h-3.5 w-3.5" strokeWidth={1.85} />
               {t(`tabs.${tab}`)}
             </button>
           ))}
@@ -461,9 +501,13 @@ export function App() {
               setTheme((prev) => (prev === "dark" ? "light" : "dark"));
             }}
             title="切换亮/暗主题"
-            className="rounded-md border border-zinc-700 px-2.5 py-1.5 text-xs text-zinc-300 hover:bg-zinc-800"
+            className="el-btn el-btn-icon"
           >
-            {theme === "dark" ? "☀ 亮色" : "🌙 暗色"}
+            {theme === "dark" ? (
+              <Sun className="h-3.5 w-3.5 text-amber-300" strokeWidth={1.85} />
+            ) : (
+              <Moon className="h-3.5 w-3.5 text-sky-600" strokeWidth={1.85} />
+            )}
           </button>
           <button
             type="button"
@@ -471,9 +515,9 @@ export function App() {
               setShowShortcuts(true);
             }}
             title="快捷键速查表 (?)"
-            className="rounded-md border border-zinc-700 px-2.5 py-1.5 text-xs text-zinc-300 hover:bg-zinc-800"
+            className="el-btn el-btn-icon"
           >
-            ? 快捷键
+            <Keyboard className="h-3.5 w-3.5" strokeWidth={1.85} />
           </button>
           <input
             type="text"
@@ -488,7 +532,7 @@ export function App() {
             }}
             placeholder={t("player.mediaPathPlaceholder")}
             aria-label={t("player.mediaPathPlaceholder")}
-            className="w-full max-w-sm rounded-md border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-sm text-zinc-100 placeholder:text-zinc-500 focus:border-sky-500 focus:outline-none"
+            className="h-8 w-full max-w-xs rounded-lg border border-zinc-700/80 bg-zinc-900/90 px-3 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-sky-500 focus:outline-none"
           />
           <button
             type="button"
@@ -501,8 +545,9 @@ export function App() {
                 }
               });
             }}
-            className="shrink-0 whitespace-nowrap rounded-md border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-sm text-zinc-200 hover:bg-zinc-800 disabled:opacity-50"
+            className="el-btn"
           >
+            <FolderOpen className="h-3.5 w-3.5" strokeWidth={1.85} />
             {t("player.browseMedia")}
           </button>
           <button
@@ -520,7 +565,7 @@ export function App() {
                 });
               }
             }}
-            className="shrink-0 whitespace-nowrap rounded-md bg-sky-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-sky-500 disabled:opacity-50"
+            className="el-btn el-btn-primary"
           >
             {t("player.openMedia")}
           </button>
@@ -528,8 +573,9 @@ export function App() {
             type="button"
             onClick={toggleLanguage}
             aria-label={t("app.languageToggle")}
-            className="shrink-0 whitespace-nowrap rounded-md border border-zinc-700 px-3 py-1.5 text-xs text-zinc-200 hover:bg-zinc-800"
+            className="el-btn"
           >
+            <Globe className="h-3.5 w-3.5" strokeWidth={1.85} />
             {i18n.language}
           </button>
         </div>
@@ -746,59 +792,66 @@ export function App() {
             <section className="rounded-lg border border-zinc-800 bg-zinc-900/70 p-3">
               <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-xs text-zinc-400">
                 <span className="font-medium text-zinc-200">{workspace.title}</span>
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
                     onClick={() => {
                       void commands.addPlaylistEntry(mediaPath);
                     }}
-                    className="rounded border border-zinc-700 px-2 py-0.5 hover:bg-zinc-800"
+                    className="el-btn el-btn-sm"
                   >
+                    <ListPlus className="h-3.5 w-3.5" strokeWidth={1.85} />
                     {t("player.addToPlaylist")}
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      zoom(0.5);
-                    }}
-                    className="rounded border border-zinc-700 px-2 py-0.5 hover:bg-zinc-800"
-                  >
-                    {t("player.zoomIn")}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      zoom(2.0);
-                    }}
-                    className="rounded border border-zinc-700 px-2 py-0.5 hover:bg-zinc-800"
-                  >
-                    {t("player.zoomOut")}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setViewRange({ startMs: 0, endMs: workspace.durationMs ?? 1000 });
-                    }}
-                    className="rounded border border-zinc-700 px-2 py-0.5 hover:bg-zinc-800"
-                  >
-                    {t("player.zoomReset")}
-                  </button>
+                  <div className="el-group">
+                    <button
+                      type="button"
+                      title={t("player.zoomIn")}
+                      onClick={() => {
+                        zoom(0.5);
+                      }}
+                      className="el-group-btn"
+                    >
+                      <ZoomIn className="h-3.5 w-3.5" strokeWidth={1.85} />
+                    </button>
+                    <button
+                      type="button"
+                      title={t("player.zoomOut")}
+                      onClick={() => {
+                        zoom(2.0);
+                      }}
+                      className="el-group-btn"
+                    >
+                      <ZoomOut className="h-3.5 w-3.5" strokeWidth={1.85} />
+                    </button>
+                    <button
+                      type="button"
+                      title={t("player.zoomReset")}
+                      onClick={() => {
+                        setViewRange({ startMs: 0, endMs: workspace.durationMs ?? 1000 });
+                      }}
+                      className="el-group-btn"
+                    >
+                      <Maximize2 className="h-3.5 w-3.5" strokeWidth={1.85} />
+                    </button>
+                  </div>
                   <button
                     type="button"
                     onClick={() => {
                       setShowSentenceZoom((v) => !v);
                     }}
-                    className="rounded border border-zinc-700 px-2 py-0.5 hover:bg-zinc-800"
+                    className={`el-btn el-btn-sm ${showSentenceZoom ? "el-btn-accent-soft" : ""}`}
                   >
-                    {showSentenceZoom ? "收起单句放大" : "展开单句放大"}
+                    {showSentenceZoom ? "单句放大 · 开" : "单句放大 · 关"}
                   </button>
                   <button
                     type="button"
                     onClick={() => {
                       setLookupQuery((q) => (q === null ? "" : null));
                     }}
-                    className="rounded border border-zinc-700 px-2.5 py-1 text-zinc-200 hover:bg-zinc-800"
+                    className="el-btn el-btn-sm"
                   >
+                    <BookOpen className="h-3.5 w-3.5" strokeWidth={1.85} />
                     {t("dict.toggle")}
                   </button>
                 </div>
@@ -887,46 +940,61 @@ export function App() {
               )}
             </section>
 
-            <section className="flex flex-wrap items-center gap-3 rounded-lg border border-zinc-800 bg-zinc-900/70 px-4 py-3 text-sm">
+            <section className="flex flex-wrap items-center gap-3 rounded-xl border border-zinc-800 bg-zinc-900/70 px-4 py-3 text-sm shadow-sm">
               <button
                 type="button"
+                title="Space"
                 onClick={() => {
                   void runRepeatAction("transport.toggle");
                 }}
-                className="rounded-md bg-emerald-600 px-3 py-1.5 font-medium text-white hover:bg-emerald-500"
+                className="el-btn el-btn-play"
               >
-                {t("player.playPause")}
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  void runRepeatAction("segment.prev");
-                }}
-                className="rounded-md border border-zinc-700 px-3 py-1.5 hover:bg-zinc-800"
-              >
-                {t("player.prevSegment")}
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  void runRepeatAction("segment.next");
-                }}
-                className="rounded-md border border-zinc-700 px-3 py-1.5 hover:bg-zinc-800"
-              >
-                {t("player.nextSegment")}
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  void runRepeatAction("seek.regionStart");
-                }}
-                className="rounded-md border border-zinc-700 px-3 py-1.5 hover:bg-zinc-800"
-              >
-                {t("player.regionStart")}
+                {playback?.isPlaying ? (
+                  <Pause className="h-4 w-4 fill-current" strokeWidth={2} />
+                ) : (
+                  <Play className="h-4 w-4 fill-current" strokeWidth={2} />
+                )}
+                {playback?.isPlaying ? "暂停" : "播放"}
               </button>
 
+              <div className="el-group">
+                <button
+                  type="button"
+                  title={`${t("player.prevSegment")} ([)`}
+                  onClick={() => {
+                    void runRepeatAction("segment.prev");
+                  }}
+                  className="el-group-btn"
+                >
+                  <SkipBack className="h-3.5 w-3.5" strokeWidth={1.85} />
+                  {t("player.prevSegment")}
+                </button>
+                <button
+                  type="button"
+                  title={`${t("player.regionStart")} (Esc)`}
+                  onClick={() => {
+                    void runRepeatAction("seek.regionStart");
+                  }}
+                  className="el-group-btn"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" strokeWidth={1.85} />
+                  {t("player.regionStart")}
+                </button>
+                <button
+                  type="button"
+                  title={`${t("player.nextSegment")} (])`}
+                  onClick={() => {
+                    void runRepeatAction("segment.next");
+                  }}
+                  className="el-group-btn"
+                >
+                  {t("player.nextSegment")}
+                  <SkipForward className="h-3.5 w-3.5" strokeWidth={1.85} />
+                </button>
+              </div>
+
               <label className="flex items-center gap-2 text-xs text-zinc-300">
-                <span>{t("player.modeLabel")}</span>
+                <span className="text-zinc-400">{t("player.modeLabel")}</span>
                 <select
                   value={
                     playback?.repeatMode === "twoKey"
@@ -936,7 +1004,7 @@ export function App() {
                   onChange={(e) => {
                     void commands.setRepeatMode(e.target.value).then(applyPlayback);
                   }}
-                  className="rounded border border-zinc-700 bg-zinc-950 px-2 py-1 text-zinc-100"
+                  className="h-8 px-2.5 text-xs font-medium"
                 >
                   <option value="marked">{t("player.modes.marked")}</option>
                   <option value="oneKey">{t("player.modes.oneKey")}</option>
@@ -944,9 +1012,10 @@ export function App() {
                 </select>
               </label>
 
-              <label className="flex items-center gap-2 text-xs text-zinc-300">
-                <span>
-                  {t("player.rateLabel")}: {(playback?.rate ?? 1).toFixed(2)}x
+              <label className="flex items-center gap-2 rounded-lg border border-zinc-800/80 bg-zinc-950/40 px-2.5 py-1 text-xs text-zinc-300">
+                <Gauge className="h-3.5 w-3.5 text-sky-400" strokeWidth={1.85} />
+                <span className="w-11 font-mono tabular-nums">
+                  {(playback?.rate ?? 1).toFixed(2)}x
                 </span>
                 <input
                   type="range"
@@ -954,6 +1023,7 @@ export function App() {
                   max={3.0}
                   step={0.05}
                   value={playback?.rate ?? 1}
+                  className="w-24"
                   onChange={(e) => {
                     const val = Number(e.target.value);
                     void commands.setPlaybackRate(val).then((r) => {
@@ -963,9 +1033,10 @@ export function App() {
                 />
               </label>
 
-              <label className="flex items-center gap-2 text-xs text-zinc-300">
-                <span>
-                  {t("player.volumeLabel")}: {Math.round((playback?.volume ?? 1) * 100)}%
+              <label className="flex items-center gap-2 rounded-lg border border-zinc-800/80 bg-zinc-950/40 px-2.5 py-1 text-xs text-zinc-300">
+                <Volume2 className="h-3.5 w-3.5 text-emerald-400" strokeWidth={1.85} />
+                <span className="w-10 font-mono tabular-nums">
+                  {Math.round((playback?.volume ?? 1) * 100)}%
                 </span>
                 <input
                   type="range"
@@ -973,6 +1044,7 @@ export function App() {
                   max={2}
                   step={0.05}
                   value={playback?.volume ?? 1}
+                  className="w-20"
                   onChange={(e) => {
                     const val = Number(e.target.value);
                     void commands.setPlaybackVolume(val).then((v) => {
@@ -983,47 +1055,54 @@ export function App() {
               </label>
             </section>
 
-            <section className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-zinc-800 bg-zinc-900/50 px-4 py-2 text-xs">
+            <section className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-zinc-800 bg-zinc-900/50 px-4 py-2 text-xs">
               <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    void commands.splitSegmentAt(playheadMsRef.current).then(updateSegments);
-                  }}
-                  className="rounded border border-zinc-700 px-2.5 py-1 hover:bg-zinc-800"
-                >
-                  {t("player.splitAtPlayhead")}
-                </button>
-                <button
-                  type="button"
-                  disabled={activeSegmentId === null}
-                  onClick={() => {
-                    if (activeSegmentId !== null) {
-                      void commands.mergeNextSegment(activeSegmentId).then(updateSegments);
-                    }
-                  }}
-                  className="rounded border border-zinc-700 px-2.5 py-1 hover:bg-zinc-800 disabled:opacity-40"
-                >
-                  {t("player.mergeNext")}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    void commands.undoSegmentEdit().then(updateSegments);
-                  }}
-                  className="rounded border border-zinc-700 px-2.5 py-1 hover:bg-zinc-800"
-                >
-                  {t("player.undo")}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    void commands.redoSegmentEdit().then(updateSegments);
-                  }}
-                  className="rounded border border-zinc-700 px-2.5 py-1 hover:bg-zinc-800"
-                >
-                  {t("player.redo")}
-                </button>
+                <div className="el-group">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void commands.splitSegmentAt(playheadMsRef.current).then(updateSegments);
+                    }}
+                    className="el-group-btn"
+                  >
+                    <Scissors className="h-3.5 w-3.5" strokeWidth={1.85} />
+                    {t("player.splitAtPlayhead")}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={activeSegmentId === null}
+                    onClick={() => {
+                      if (activeSegmentId !== null) {
+                        void commands.mergeNextSegment(activeSegmentId).then(updateSegments);
+                      }
+                    }}
+                    className="el-group-btn"
+                  >
+                    <GitMerge className="h-3.5 w-3.5" strokeWidth={1.85} />
+                    {t("player.mergeNext")}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void commands.undoSegmentEdit().then(updateSegments);
+                    }}
+                    className="el-group-btn"
+                  >
+                    <Undo2 className="h-3.5 w-3.5" strokeWidth={1.85} />
+                    {t("player.undo")}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void commands.redoSegmentEdit().then(updateSegments);
+                    }}
+                    className="el-group-btn"
+                  >
+                    <Redo2 className="h-3.5 w-3.5" strokeWidth={1.85} />
+                    {t("player.redo")}
+                  </button>
+                </div>
+
                 <button
                   type="button"
                   disabled={activeSegment === null}
@@ -1032,8 +1111,9 @@ export function App() {
                       void commands.starHardSentence(activeSegment.id, activeSegment.text);
                     }
                   }}
-                  className="rounded border border-amber-700/70 px-2.5 py-1 text-amber-300 hover:bg-amber-950/40 disabled:opacity-40"
+                  className="el-btn el-btn-sm el-btn-amber"
                 >
+                  <Star className="h-3.5 w-3.5" strokeWidth={1.85} />
                   {t("player.starSentence")}
                 </button>
                 <button
@@ -1041,8 +1121,9 @@ export function App() {
                   onClick={() => {
                     setShowSegPanel((v) => !v);
                   }}
-                  className="rounded border border-sky-700/70 px-2.5 py-1 text-sky-300 hover:bg-sky-950/40"
+                  className={`el-btn el-btn-sm ${showSegPanel ? "el-btn-primary" : "el-btn-accent-soft"}`}
                 >
+                  <SlidersHorizontal className="h-3.5 w-3.5" strokeWidth={1.85} />
                   {t("segmentPanel.toggle")}
                 </button>
                 <button
@@ -1067,8 +1148,9 @@ export function App() {
                         setTranscribing(false);
                       });
                   }}
-                  className="rounded border border-emerald-700/70 px-2.5 py-1 text-emerald-300 hover:bg-emerald-950/40 disabled:opacity-40"
+                  className="el-btn el-btn-sm"
                 >
+                  <Sparkles className="h-3.5 w-3.5 text-emerald-400" strokeWidth={1.85} />
                   {transcribing ? t("player.transcribing") : t("player.transcribeSync")}
                 </button>
                 <button
@@ -1076,23 +1158,15 @@ export function App() {
                   onClick={() => {
                     setShowAlignPanel((v) => !v);
                   }}
-                  className="rounded border border-violet-700/70 px-2.5 py-1 text-violet-300 hover:bg-violet-950/40"
+                  className="el-btn el-btn-sm"
                 >
+                  <AlignLeft className="h-3.5 w-3.5 text-violet-400" strokeWidth={1.85} />
                   {t("player.alignToggle")}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setLookupQuery((q) => (q === null ? "" : null));
-                  }}
-                  className="rounded border border-zinc-700 px-2.5 py-1 text-zinc-200 hover:bg-zinc-800"
-                >
-                  {t("dict.toggle")}
                 </button>
               </div>
 
               <div className="flex items-center gap-1">
-                <span className="text-zinc-500">{t("player.bookmarks")}:</span>
+                <span className="mr-1 text-zinc-500">{t("player.bookmarks")}:</span>
                 {[1, 2, 3, 4, 5].map((slot) => {
                   const saved = bookmarks.some((b) => b.slot === slot);
                   return (
@@ -1104,25 +1178,16 @@ export function App() {
                           .toggleBookmark(slot, playheadMsRef.current)
                           .then(setBookmarks);
                       }}
-                      className={`h-6 w-6 rounded border text-center ${
+                      className={`h-6 w-6 rounded-full border text-[11px] font-semibold transition ${
                         saved
-                          ? "border-emerald-500 bg-emerald-950/60 text-emerald-300"
-                          : "border-zinc-700 text-zinc-400 hover:bg-zinc-800"
+                          ? "border-emerald-500/70 bg-emerald-500/20 text-emerald-300 shadow-[0_0_8px_rgba(16,185,129,0.25)]"
+                          : "border-zinc-700/80 bg-zinc-900/60 text-zinc-400 hover:border-zinc-500 hover:text-zinc-200"
                       }`}
                     >
                       {slot}
                     </button>
                   );
                 })}
-                <button
-                  type="button"
-                  onClick={() => {
-                    setLookupQuery((q) => (q === null ? "" : null));
-                  }}
-                  className="rounded border border-zinc-700 px-2.5 py-1 text-zinc-200 hover:bg-zinc-800"
-                >
-                  {t("dict.toggle")}
-                </button>
               </div>
             </section>
 
