@@ -1,4 +1,4 @@
-export function tokenize(text){return (String(text).normalize("NFKC").toLocaleLowerCase("en-US").replace(/[’‘]/g,"'").match(/[\p{Script=Han}]|[\p{L}\p{N}]+(?:'[\p{L}\p{N}]+)*/gu)||[])}
+export function tokenize(text){return (String(text).normalize("NFKC").toLocaleLowerCase("en-US").replace(/[’‘]/g,"'").match(/[\p{Script=Han}]|(?:(?!\p{Script=Han})[\p{L}\p{N}])+(?:'(?:(?!\p{Script=Han})[\p{L}\p{N}])+)*/gu)||[])}
 export function compareDictation(reference,answer){
  const a=tokenize(reference),b=tokenize(answer),n=a.length,m=b.length;
  if(n>500||m>500)throw Error("单次听写最多比较 500 个词，请分句训练。");

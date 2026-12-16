@@ -14,3 +14,7 @@ test("cloze short sentence includes blank",()=>assert.ok((()=>cloze("hello","eas
 test("hard cloze more blanks",()=>assert.ok((()=>cloze("one two three four five six seven eight","hard").filter(x=>x.blank).length===4)()));
 test("history bounded",()=>assert.ok((()=>recordAttempt(Array.from({length:200},(_,i)=>i),200).length===200)()));
 test("long input rejected",()=>assert.ok((()=>{try{compareDictation("a ".repeat(501),"a");return false}catch{return true}})()));
+
+test("mixed Han and Latin boundaries",()=>assert.deepEqual(tokenize("Hello世界123你好Don't停"),["hello","世","界","123","你","好","don't","停"]));
+test("mixed spacing does not change score",()=>assert.equal(compareDictation("Hello世界","hello 世 界").accuracy,100));
+test("mixed cloze uses individual Han characters",()=>assert.deepEqual(cloze("hello世界","medium"),[{word:"hello",blank:false},{word:"世",blank:false},{word:"界",blank:true}]));
