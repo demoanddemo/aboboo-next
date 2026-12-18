@@ -11,3 +11,13 @@ export function compareDictation(reference,answer){
 }
 export function cloze(reference,level){const words=tokenize(reference);const stride=level==="easy"?4:level==="hard"?2:3;return words.map((word,i)=>({word,blank:(i+1)%stride===0||words.length<stride&&i===words.length-1}))}
 export function recordAttempt(records,attempt){return [...records,attempt].slice(-200)}
+
+// Match one submitted word to the earliest still-empty matching blank.
+// Return a new array; visible words and previously filled blanks are immutable.
+export function fillClozeWord(slots,answer){
+ const words=tokenize(answer);
+ if(words.length!==1)return {slots,matchedIndex:-1};
+ const matchedIndex=slots.findIndex(slot=>slot.blank&&!slot.filled&&slot.word===words[0]);
+ if(matchedIndex<0)return {slots,matchedIndex};
+ return {slots:slots.map((slot,i)=>i===matchedIndex?{...slot,filled:true}:slot),matchedIndex};
+}
