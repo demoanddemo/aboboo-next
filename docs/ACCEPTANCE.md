@@ -8,7 +8,7 @@ No release/closure until evidence exists for all P0 items. Draft PRs are not com
 | Media | Real WAV/MP3/MP4 import, playback, rate, A-B timing and cancellation; record actual loop error | Chrome Windows/Linux 8/8 on 50a1cdc; acoustic output and WebView2 pending |
 | Waveform | Zoom, pan, drag, undo/redo, large-file memory and performance | Pending |
 | Subtitle | SRT/VTT/LRC/JSON fixtures, timing, split/merge, sentence navigation | Pending |
-| Dictation | Hidden reference, full/cloze, word diff, history and clear | Full sentence browser flow passed; cloze and clear UI pending |
+| Dictation | Hidden reference, full/cloze, word diff, history and clear | Full sentence, cloze persistence/clear and unordered cloze browser flows passed on affeb99; full article, word timing and saved progress pending |
 | Shadowing | Mic permission, recording, local storage/export, dual-track playback, pitch/rhythm | Pending |
 | AI | Real local ASR/VAD on supported machine, editable segments, no unexpected upload | Pending |
 | Course | Save/reopen/export/import projects without data loss | Pending |
@@ -36,3 +36,5 @@ Browser integration tests added for generated PCM WAV, playback rate, finite rep
 2026-12-13 UTC: verified [run 49059124137](https://github.com/demoanddemo/aboboo-next/actions/runs/49059124137) on 50a1cdc: both jobs succeeded, 53/53 unit tests and production build per platform, Chrome 8/8 (Windows 35.2s, Linux 24.4s). MP3 duration Windows 4.033063 s, Linux 4 s; MP4 duration 4 s, width 160 both; all media errors null, both codecs reported probably. Sampled A-B end/max 2 s both. This validates the branded Chrome test environment, not the cause of the earlier combined failure in isolation. WebView2 and acoustic output remain unverified.
 
 2026-12-13: develop bcf4611 passed Windows/Linux npm ci, unit tests and build ([49112532865](https://github.com/demoanddemo/aboboo-next/actions/runs/49112532865)); acceptance candidate b8a79ce passed both platforms including browser integration ([49064305369](https://github.com/demoanddemo/aboboo-next/actions/runs/49064305369)). Integrate develop while retaining the candidate lockfile (includes Playwright); add cloze persistence/clear browser regression. New merged candidate checks pending.
+
+2026-12-18: PR #17 head affeb99c98a28065d31f82a80157d2b68b189e11 passed [Build and test](https://github.com/demoanddemo/aboboo-next/actions/runs/50406146658) and [Repeat engine verification](https://github.com/demoanddemo/aboboo-next/actions/runs/50406146670). Windows/Linux each passed npm ci, 59 unit tests, production build and 10/10 Chrome tests (32.5s/27.5s respectively), including unordered duplicate matching, invalid input, reset and cloze persistence/clear. Merged as a906d2dbea2af25d45eba5d7ef5f62656a631cf6; post-merge CI pending. Issue #6 remains open: article dictation, word-level audio, progressive hints and resumable progress are not accepted. No original-program or desktop acoustic verification claimed.
