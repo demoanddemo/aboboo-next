@@ -59,6 +59,34 @@ jobs:
             $hash = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
             "$hash  $($_.Name)"
           } | Set-Content (Join-Path $out.FullName SHA256SUMS.txt) -Encoding ascii
+      - name: Verify copied installer checksums
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $root = 'installer-candidates'
+          $entries = @(Get-Content (Join-Path $root SHA256SUMS.txt))
+          $files = @(Get-ChildItem $root -File | Where-Object Name -ne 'SHA256SUMS.txt')
+          if ($entries.Count -ne $files.Count) { throw 'Checksum count mismatch' }
+          $seen = @{}
+          foreach ($entry in $entries) {
+            if ($entry -notmatch '^([0-9a-f]{64})  (.+)
+        if: runner.os == 'Windows'
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-installer-candidates
+          path: installer-candidates/
+          if-no-files-found: error
+      - name: Verify dependency locks unchanged
+        run: git diff --exit-code -- Cargo.lock pnpm-lock.yaml
+) { throw 'Invalid checksum entry' }
+            $expected = $Matches[1]
+            $name = $Matches[2]
+            if ($seen.ContainsKey($name)) { throw 'Duplicate checksum entry' }
+            $seen[$name] = $true
+            if ($name -notin $files.Name) { throw 'Unexpected checksum filename' }
+            $actual = (Get-FileHash -LiteralPath (Join-Path $root $name) -Algorithm SHA256).Hash
+            if ($actual -ne $expected) { throw "Checksum mismatch: $name" }
+          }
       - name: Upload Windows installer candidates
         if: runner.os == 'Windows'
         uses: actions/upload-artifact@v4
