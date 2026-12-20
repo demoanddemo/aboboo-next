@@ -40,5 +40,31 @@ jobs:
       - run: cargo fmt --all -- --check
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo test --locked --workspace
+      - name: Build Windows installer candidates
+        if: runner.os == 'Windows'
+        run: pnpm tauri build --bundles msi,nsis -- --locked
+      - name: Verify Windows installer artifacts
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $msi = @(Get-ChildItem target/release/bundle/msi -Filter *.msi -File)
+          $nsis = @(Get-ChildItem target/release/bundle/nsis -Filter *.exe -File)
+          if ($msi.Count -eq 0 -or $nsis.Count -eq 0) { throw 'Missing installer' }
+          $out = New-Item -ItemType Directory -Path installer-candidates
+          foreach ($file in @($msi + $nsis)) {
+            if ($file.Length -le 0) { throw 'Empty installer' }
+            Copy-Item $file.FullName $out.FullName
+          }
+          Get-ChildItem $out.FullName -File | ForEach-Object {
+            $hash = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $($_.Name)"
+          } | Set-Content (Join-Path $out.FullName SHA256SUMS.txt) -Encoding ascii
+      - name: Upload Windows installer candidates
+        if: runner.os == 'Windows'
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-installer-candidates
+          path: installer-candidates/
+          if-no-files-found: error
       - name: Verify dependency locks unchanged
         run: git diff --exit-code -- Cargo.lock pnpm-lock.yaml
