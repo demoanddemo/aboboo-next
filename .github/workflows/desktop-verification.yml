@@ -45,7 +45,7 @@ jobs:
         run: cargo install cargo-deny --locked --version 0.18.3
       - name: Audit Rust dependency licenses
         if: runner.os == 'Linux'
-        run: cargo deny check licenses
+        run: cargo deny --locked check licenses
       - name: Build Windows installer candidates
         if: runner.os == 'Windows'
         run: pnpm tauri build --bundles msi,nsis -- --locked
