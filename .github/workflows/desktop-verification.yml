@@ -40,6 +40,12 @@ jobs:
       - run: cargo fmt --all -- --check
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo test --locked --workspace
+      - name: Install Rust license auditor
+        if: runner.os == 'Linux'
+        run: cargo install cargo-deny --locked --version 0.18.3
+      - name: Audit Rust dependency licenses
+        if: runner.os == 'Linux'
+        run: cargo deny check licenses
       - name: Build Windows installer candidates
         if: runner.os == 'Windows'
         run: pnpm tauri build --bundles msi,nsis -- --locked
