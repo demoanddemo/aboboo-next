@@ -1589,7 +1589,7 @@ mod tests {
     // AGENTS §3.7 / T-004: installation must not require a WebView2 download.
     #[test]
     fn offline_webview_installer_config() {
-        let context = tauri::generate_context!();
+        let context: tauri::Context<tauri::Wry> = tauri::generate_context!(test = true);
         assert!(matches!(
             &context.config().bundle.windows.webview_install_mode,
             tauri::utils::config::WebviewInstallMode::OfflineInstaller { .. }
