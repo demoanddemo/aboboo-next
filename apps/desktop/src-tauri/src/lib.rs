@@ -1586,6 +1586,16 @@ mod tests {
     use specta_typescript::Typescript;
     use std::path::PathBuf;
 
+    // AGENTS §3.7 / T-004: installation must not require a WebView2 download.
+    #[test]
+    fn offline_webview_installer_config() {
+        let context = tauri::generate_context!();
+        assert!(matches!(
+            &context.config().bundle.windows.webview_install_mode,
+            tauri::utils::config::WebviewInstallMode::OfflineInstaller { .. }
+        ));
+    }
+
     #[test]
     fn export_bindings() {
         let bindings_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
