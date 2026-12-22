@@ -13,7 +13,9 @@
 | T-001 | Cargo workspace + 全部空 crate + workspace lints + rust-toolchain | — | ARCH §3, CODING-RUST §1 | done |
 | T-002 | Tauri 2 + React + Vite + Tailwind + i18n 脚手架；`pnpm tauri dev` 可运行 | T-001 | ARCH §1 | done |
 | T-003 | tauri-specta 接入，`pnpm gen:bindings`，CI 校验生成文件最新 | T-002 | AGENTS §3.6 | done |
-| T-004 | CI：三平台矩阵、fmt/clippy/deny/test/lint/typecheck | T-001 | TESTING §5 | done |
+| T-004 | CI：三平台矩阵、fmt/clippy/deny/test/lint/typecheck | T-001 | TESTING §5 | review |
+
+T-004 验收证据（2026-12-21 核验）：提交 `98c344bd7e6d75a0b7ae23902fb33027b3103629` 的 [PR CI](https://github.com/demoanddemo/aboboo-next/actions/runs/50605385430) 三平台通过；Linux Rust 许可证检查通过，Windows MSI/NSIS 构建、校验和检查及上传通过，三平台锁文件未变化。[候选包](https://github.com/demoanddemo/aboboo-next/actions/runs/50605385430/artifacts/17358287027) 未实机安装；AT 覆盖检查、绑定生成校验及发布验收仍待验证。此文档更新后的 CI 与人工审阅待完成。
 | T-005 | `el-model`：`Ms`/`Frames` 换算、`Segment`、`SegmentList` 及全部变更操作 + 撤销 `EditOp` | T-001 | DATA-MODEL §1–2 | done |
 | T-006 | `el-storage`：SQLite、迁移框架、设置 schema（带默认值） | T-001 | DATA-MODEL §4 | done |
 | T-007 | `el-tools fixtures`：合成信号生成器 | T-001 | TESTING §3 | done |
