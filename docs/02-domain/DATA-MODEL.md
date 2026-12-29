@@ -149,3 +149,5 @@ course.ecw
 - 大数据（峰值、PCM）不走 JSON：峰值通过自定义协议 `el://peaks/<hash>/<level>` 以二进制返回。
 
 实现备注（T-203a，SEG-020/024）：沿用 setting 表。app_settings.playback.boundaryAudition 缺省为 true，旧 JSON 通过 serde 默认值补齐。segment.redo.<workspace_id> 是 segment_edit_log 末尾已撤销的记录数，旧工作区默认 0。编辑、撤销和重做时与句段快照在同一事务提交。撤销后的新编辑会替换已撤销的分支，保留最近 200 步。
+
+实现备注（T-702a，CWE-010）：精听校订的 edit_subtitle 请求包含句段 ID、原文和译文的前值与新值。服务检查前值，防止过期草稿覆盖新内容。校订写入 segment 与 segment_edit_log 的同一事务。仅译文变化保留逐词时间，原文改变时清除该句旧的逐词时间。word_timing.source 保留 enhanced_lrc、asr、estimated、forced_align，未识别值沿用旧的 forced_align 读取行为。无表结构变更。

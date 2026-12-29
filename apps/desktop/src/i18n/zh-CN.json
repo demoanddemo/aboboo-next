@@ -13,6 +13,20 @@
     "library": "资料库与词汇",
     "settings": "设置与关于"
   },
+  "subtitleEditor": {
+    "title": "编辑字幕",
+    "open": "双击编辑原文和译文",
+    "text": "原文",
+    "translation": "译文",
+    "hint": "Enter 下一句 · Shift + Enter 换行 · Tab 切换 · Esc 放弃未保存修改",
+    "play": "播放本句",
+    "done": "保存并关闭",
+    "saved": "已保存到工作区",
+    "pending": "待保存",
+    "saving": "保存中…",
+    "failed": "保存失败，草稿已保留",
+    "retry": "重试保存"
+  },
   "planEditor": {
     "manage": "编辑方案",
     "new": "新建",

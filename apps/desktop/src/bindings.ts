@@ -20,6 +20,7 @@ export const commands = {
 	setRepeatPlan: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<PlaybackViewDto_Serialize>("set_repeat_plan", { id }, options),
 	setRepeatLoops: (count: number | null, options?: InvokeOptions) => __TAURI_INVOKE<PlaybackViewDto_Serialize>("set_repeat_loops", { count }, options),
 	pollPlayback: (options?: InvokeOptions) => __TAURI_INVOKE<PlaybackViewDto_Serialize | null>("poll_playback", undefined, options),
+	editSubtitle: (segmentId: string, previousText: string, previousTranslation: string, text: string, translation: string, options?: InvokeOptions) => __TAURI_INVOKE<SegmentViewDto[]>("edit_subtitle", { segmentId, previousText, previousTranslation, text, translation }, options),
 	splitSegmentAt: (atMs: number | null, options?: InvokeOptions) => __TAURI_INVOKE<SegmentViewDto[]>("split_segment_at", { atMs }, options),
 	mergeNextSegment: (segmentId: string, options?: InvokeOptions) => __TAURI_INVOKE<SegmentViewDto[]>("merge_next_segment", { segmentId }, options),
 	mergePrevSegment: (segmentId: string, options?: InvokeOptions) => __TAURI_INVOKE<SegmentViewDto[]>("merge_prev_segment", { segmentId }, options),

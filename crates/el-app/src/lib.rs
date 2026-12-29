@@ -568,6 +568,31 @@ impl AppService {
         commit_segment_edit(&mut self.storage, session, next, op)
     }
 
+    /// Saves a bilingual correction if the displayed text is still current (CWE-010).
+    ///
+    /// # Errors
+    /// Returns a conflict for stale drafts or propagates storage errors.
+    pub fn edit_subtitle(
+        &mut self,
+        segment_id: &str,
+        previous_text: &str,
+        previous_translation: &str,
+        text: &str,
+        translation: &str,
+    ) -> Result<Vec<SegmentDto>, AppServiceError> {
+        let session = self
+            .session
+            .as_mut()
+            .ok_or(AppServiceError::NoActiveSession)?;
+        let id = parse_segment_id(segment_id)?;
+        let current = session.segments.get(id).ok_or(ModelError::NotFound)?;
+        if current.text != previous_text || current.translation != previous_translation {
+            return Err(ModelError::EditConflict.into());
+        }
+        let (next, op) = session.segments.edit_subtitle(id, text, translation)?;
+        commit_segment_edit(&mut self.storage, session, next, op)
+    }
+
     /// Splits the segment containing `at_ms` (`F5` / `Mod+Click`, `T-203`).
     ///
     /// # Errors
@@ -680,7 +705,8 @@ impl AppService {
             .as_mut()
             .ok_or(AppServiceError::NoActiveSession)?;
         if let Some(op) = session.undo_stack.last() {
-            let next_list = session.segments.undo(op)?;
+            let reanchor = !is_subtitle_edit(op);
+            let next_list = apply_history(&session.segments, &op.inverse())?;
             persistence::save_history(
                 &mut self.storage,
                 &session.workspace_id,
@@ -691,7 +717,9 @@ impl AppService {
                 session.redo_stack.push(op);
             }
             session.segments = next_list;
-            reanchor_after_edit(session);
+            if reanchor {
+                reanchor_after_edit(session);
+            }
         }
         Ok(segments_to_dtos(&session.segments))
     }
@@ -925,7 +953,8 @@ impl AppService {
             .as_mut()
             .ok_or(AppServiceError::NoActiveSession)?;
         if let Some(op) = session.redo_stack.last() {
-            let next_list = session.segments.apply(op)?;
+            let reanchor = !is_subtitle_edit(op);
+            let next_list = apply_history(&session.segments, op)?;
             persistence::save_history(
                 &mut self.storage,
                 &session.workspace_id,
@@ -936,7 +965,9 @@ impl AppService {
                 session.undo_stack.push(op);
             }
             session.segments = next_list;
-            reanchor_after_edit(session);
+            if reanchor {
+                reanchor_after_edit(session);
+            }
         }
         Ok(segments_to_dtos(&session.segments))
     }
@@ -2151,6 +2182,30 @@ fn reanchor_after_edit(session: &mut ActiveSession) {
     session.repeat_state = next_state;
 }
 
+fn is_subtitle_edit(op: &EditOp) -> bool {
+    matches!((op.removed.as_slice(), op.inserted.as_slice()), ([a], [b])
+        if a.id == b.id && a.start == b.start && a.end == b.end
+            && (a.text != b.text || a.translation != b.translation)
+            && a.origin == b.origin && a.note == b.note && a.speaker == b.speaker
+            && a.check_text == b.check_text && a.selected == b.selected
+            && (a.words == b.words || b.words.is_empty()))
+}
+
+// Marked-mode selection changes independently of subtitle history.
+fn apply_history(list: &SegmentList, op: &EditOp) -> Result<SegmentList, ModelError> {
+    if is_subtitle_edit(op) {
+        let current = list
+            .as_slice()
+            .get(op.index)
+            .ok_or(ModelError::EditConflict)?;
+        let mut adjusted = op.clone();
+        adjusted.removed[0].selected = current.selected;
+        adjusted.inserted[0].selected = current.selected;
+        return list.apply(&adjusted);
+    }
+    list.apply(op)
+}
+
 fn commit_segment_edit(
     storage: &mut Storage,
     session: &mut ActiveSession,
@@ -2167,12 +2222,15 @@ fn commit_segment_edit(
         Some((session.redo_stack.len(), Some(&op))),
     )?;
     session.segments = next_list;
+    let reanchor = !is_subtitle_edit(&op);
     session.undo_stack.push(op);
     if session.undo_stack.len() > 200 {
         session.undo_stack.remove(0);
     }
     session.redo_stack.clear();
-    reanchor_after_edit(session);
+    if reanchor {
+        reanchor_after_edit(session);
+    }
     Ok(segments_to_dtos(&session.segments))
 }
 
@@ -2472,6 +2530,61 @@ mod tests {
         let resumed = svc2.dispatch_action(Action::TransportToggle)?;
         assert_eq!(resumed.pass_index, 1);
         assert_eq!(resumed.text_view, el_repeat::TextView::HideText);
+        Ok(())
+    }
+
+    #[test]
+    fn cwe_010_autosave_updates_one_row_and_rolls_back_on_log_error(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempdir()?;
+        let path = dir.path().join("transaction.wav");
+        write_16k_wav(&path, &vec![0.0; 32000])?;
+        fs::write(path.with_extension("lrc"), "[00:00.00]A\n[00:01.00]B\n")?;
+        let mut svc = AppService::new_in_memory(dir.path().join("data"))?;
+        let ws = svc.open_media(&path, true)?;
+        let id = &ws.segments[0].id;
+        svc.storage.conn().execute_batch("CREATE TEMP TRIGGER no_rebuild BEFORE DELETE ON segment BEGIN SELECT RAISE(ABORT, 'must not rebuild'); END;
+            CREATE TEMP TRIGGER reject_log BEFORE INSERT ON segment_edit_log BEGIN SELECT RAISE(ABORT, 'test rollback'); END;")?;
+        assert!(svc.edit_subtitle(id, "A", "", "C", "").is_err());
+        let text: String =
+            svc.storage
+                .conn()
+                .query_row("SELECT text FROM segment WHERE id=?1", [id], |r| r.get(0))?;
+        assert_eq!(text, "A");
+        svc.storage
+            .conn()
+            .execute_batch("DROP TRIGGER reject_log;")?;
+        let result = svc.edit_subtitle(id, "A", "", "D", "新")?;
+        assert_eq!(result[0].text, "D");
+        assert_eq!(result[1].text, "B");
+        Ok(())
+    }
+
+    #[test]
+    fn cwe_010_bilingual_edits_survive_reopen_and_undo() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempdir()?;
+        let path = dir.path().join("editor.wav");
+        write_16k_wav(&path, &vec![0.0; 16000])?;
+        fs::write(path.with_extension("lrc"), "[00:00.00]hello\n")?;
+        let mut svc = AppService::new_in_memory(dir.path().join("data"))?;
+        let ws = svc.open_media(&path, true)?;
+        let id = &ws.segments[0].id;
+        let updated = svc.edit_subtitle(id, "hello", "", "Hello!", "你好")?;
+        assert_eq!(updated[0].text, "Hello!");
+        assert!(svc.edit_subtitle(id, "hello", "", "stale", "").is_err());
+        svc.edit_subtitle(id, "Hello!", "你好", "Hello!", "你好")?;
+        svc.set_segment_selected(id, false)?;
+        let reopened = svc.open_media(&path, true)?;
+        assert_eq!(reopened.segments[0].translation, "你好");
+        let undone = svc.undo_segment_edit()?;
+        assert_eq!(undone[0].text, "hello");
+        assert!(!undone[0].selected);
+        svc.open_media(&path, true)?;
+        assert_eq!(svc.redo_segment_edit()?[0].translation, "你好");
+        assert_eq!(
+            fs::read_to_string(path.with_extension("lrc"))?,
+            "[00:00.00]hello\n"
+        );
         Ok(())
     }
 

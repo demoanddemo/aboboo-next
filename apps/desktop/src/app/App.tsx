@@ -1,3 +1,4 @@
+import { SubtitleEditor, type Column } from "../features/player/SubtitleEditor.js";
 import { RepeatControls } from "../features/player/RepeatControls.js";
 import { getDefaultBindings, type KeyBinding, resolveKeyEvent } from "@echoloop/keymap";
 import type { SegmentClickEvent, WaveformSegment, WaveformStyle } from "@echoloop/waveform";
@@ -268,6 +269,32 @@ export function App() {
     return workspace.segments.find((s) => s.id === activeSegmentId) ?? null;
   }, [activeSegmentId, workspace]);
 
+  const [editor, setEditor] = useState<{index: number; column: Column} | null>(null);
+  const editing = editor ? workspace?.segments[editor.index] : undefined;
+  const navigateEditor = useCallback((index: number | null, column: Column) => {
+    setEditor(index === null ? null : { index, column });
+  }, []);
+  const subtitleClick = useRef<number | undefined>(undefined);
+  const subtitleList = useRef<HTMLUListElement>(null);
+  const activeRow = useRef<HTMLLIElement>(null);
+  useEffect(() => {
+    setEditor(null);
+    return () => { window.clearTimeout(subtitleClick.current); };
+  }, [workspace?.quickHash, activeTab]);
+  // CWE-013: scroll only this list, leaving the player controls stationary.
+  useEffect(() => {
+    const list = subtitleList.current;
+    const row = activeRow.current;
+    if (!follow || !list || !row || editor) return;
+    const offset = row.getBoundingClientRect().top - list.getBoundingClientRect().top;
+    list.scrollTop += offset - (list.clientHeight - row.offsetHeight) / 2;
+  }, [activeSegmentId, follow, activeTab, editor, workspace?.quickHash]);
+
+  const deferSubtitleClick = (detail: number, action: () => void) => {
+    window.clearTimeout(subtitleClick.current);
+    if (detail === 0) action();
+    else if (detail === 1) subtitleClick.current = window.setTimeout(action, 300);
+  };
   const [audition, setAudition] = useState(false);
   const reportEditError = useCallback((err: unknown) => { setErrorMsg(formatIpcError(err)); }, []);
   useEffect(() => {
@@ -1850,11 +1877,20 @@ export function App() {
                   </button>
                 </div>
               </div>
-              <ul className="flex max-h-80 flex-col gap-1 overflow-y-auto">
+              {editor && editing && (
+                <SubtitleEditor key={editing.id} segment={editing} index={editor.index}
+                  count={workspace.segments.length} column={editor.column} onUpdate={updateSegments}
+                  onNavigate={navigateEditor}
+                  onPlay={() => {
+                    void commands.clickWaveform(editing.startMs ?? 0, "left", false, editor.index)
+                      .then(applyPlayback).catch(reportEditError);
+                  }} />
+              )}
+              <ul ref={subtitleList} className="flex max-h-80 flex-col gap-1 overflow-y-auto">
                 {workspace.segments.map((seg, idx) => {
                   const isActive = seg.id === activeSegmentId;
                   return (
-                    <li key={seg.id} className="group flex items-center gap-2">
+                    <li key={seg.id} ref={isActive ? activeRow : null} className="group flex items-center gap-2">
                       <input
                         type="checkbox"
                         checked={seg.selected}
@@ -1872,10 +1908,16 @@ export function App() {
                       />
                       <button
                         type="button"
-                        onClick={() => {
-                          void commands
-                            .clickWaveform(seg.startMs, "left", isActive, idx)
-                            .then(applyPlayback);
+                        title={t("subtitleEditor.open")}
+                        onDoubleClick={() => {
+                          window.clearTimeout(subtitleClick.current);
+                          navigateEditor(idx, subtitleView === "translationOnly" ? "translation" : "text");
+                        }}
+                        onClick={event => {
+                          deferSubtitleClick(event.detail, () => {
+                            void commands.clickWaveform(seg.startMs, "left", isActive, idx)
+                              .then(applyPlayback).catch(reportEditError);
+                          });
                         }}
                         className={`flex flex-1 items-baseline gap-3 rounded px-3 py-2 text-left text-sm transition ${
                           isActive
@@ -1911,7 +1953,7 @@ export function App() {
                                   key={`${seg.id}-p-${String(pIdx)}`}
                                   onClick={(e) => {
                                     e.stopPropagation();
-                                    setLookupQuery(cleaned);
+                                    deferSubtitleClick(e.detail, () => { setLookupQuery(cleaned); });
                                   }}
                                   className="cursor-pointer rounded px-0.5 hover:bg-sky-500/30 hover:text-sky-200"
                                 >
@@ -1925,12 +1967,16 @@ export function App() {
                         </span>
                       </button>
                       <div className="flex shrink-0 items-center gap-1 opacity-0 transition group-hover:opacity-100 focus-within:opacity-100">
+                        <button type="button" aria-label={t("subtitleEditor.title")} title={t("subtitleEditor.open")}
+                          className="el-btn el-btn-sm" onClick={() => { navigateEditor(idx, "text"); }}>
+                          <PenLine size={13} />
+                        </button>
                         <button
                           type="button"
                           title="从句段中点切分"
                           onClick={() => {
                             const mid = Math.round(((seg.startMs ?? 0) + (seg.endMs ?? 0)) / 2);
-                            void commands.splitSegmentAt(mid).then(updateSegments);
+                            edit(commands.splitSegmentAt(mid));
                           }}
                           className="rounded border border-zinc-700 px-1.5 py-0.5 text-[11px] text-zinc-300 hover:bg-zinc-800"
                         >
@@ -1941,7 +1987,7 @@ export function App() {
                             type="button"
                             title="合并下一句"
                             onClick={() => {
-                              void commands.mergeNextSegment(seg.id).then(updateSegments);
+                              editMarker("mergeNext", seg.id);
                             }}
                             className="rounded border border-zinc-700 px-1.5 py-0.5 text-[11px] text-zinc-300 hover:bg-zinc-800"
                           >

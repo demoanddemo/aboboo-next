@@ -210,8 +210,28 @@ fn load_segments(
         return Ok(None);
     }
 
+    let mut by_seg = load_word_timings(storage, workspace_id)?;
+    for seg in &mut segs {
+        if let Some(snapshot) = metadata.get(&seg.id) {
+            seg.origin.clone_from(&snapshot.origin);
+            if seg.check_text.is_some() && snapshot.check_text.is_some() {
+                seg.check_text.clone_from(&snapshot.check_text);
+            }
+        }
+        if let Some(words) = by_seg.remove(&seg.id.0.to_string()) {
+            seg.words = words;
+        }
+    }
+
+    Ok(SegmentList::new(segs, duration_ms).ok())
+}
+
+fn load_word_timings(
+    storage: &Storage,
+    workspace_id: &str,
+) -> Result<HashMap<String, Vec<WordTiming>>, AppServiceError> {
     let mut wt_stmt = storage.conn().prepare(
-        "SELECT wt.segment_id, wt.token_index, wt.start_ms, wt.end_ms
+        "SELECT wt.segment_id, wt.token_index, wt.start_ms, wt.end_ms, wt.source
          FROM word_timing wt
          JOIN segment s ON wt.segment_id = s.id
          WHERE s.workspace_id = ?1
@@ -229,23 +249,25 @@ fn load_segments(
                 token_index,
                 start: Ms(start_ms),
                 end: Ms(end_ms),
-                source: TimingSource::ForcedAlign,
+                source: match r.get::<_, String>(4)?.as_str() {
+                    "enhanced_lrc" => TimingSource::EnhancedLrc,
+                    "asr" => TimingSource::Asr,
+                    "estimated" => TimingSource::Estimated,
+                    _ => TimingSource::ForcedAlign,
+                },
             });
         }
     }
-    for seg in &mut segs {
-        if let Some(snapshot) = metadata.get(&seg.id) {
-            seg.origin.clone_from(&snapshot.origin);
-            if seg.check_text.is_some() && snapshot.check_text.is_some() {
-                seg.check_text.clone_from(&snapshot.check_text);
-            }
-        }
-        if let Some(words) = by_seg.remove(&seg.id.0.to_string()) {
-            seg.words = words;
-        }
-    }
+    Ok(by_seg)
+}
 
-    Ok(SegmentList::new(segs, duration_ms).ok())
+fn timing_source(source: TimingSource) -> &'static str {
+    match source {
+        TimingSource::EnhancedLrc => "enhanced_lrc",
+        TimingSource::Asr => "asr",
+        TimingSource::ForcedAlign => "forced_align",
+        TimingSource::Estimated => "estimated",
+    }
 }
 
 #[allow(dead_code)]
@@ -262,7 +284,7 @@ pub fn save_segment_word_timings(
     {
         let mut stmt = tx.prepare(
             "INSERT INTO word_timing (segment_id, token_index, start_ms, end_ms, source)
-             VALUES (?1, ?2, ?3, ?4, 'forced_align')",
+             VALUES (?1, ?2, ?3, ?4, ?5)",
         )?;
         for wt in words {
             stmt.execute(params![
@@ -270,6 +292,7 @@ pub fn save_segment_word_timings(
                 i64::from(wt.token_index),
                 wt.start.0,
                 wt.end.0,
+                timing_source(wt.source),
             ])?;
         }
     }
@@ -293,6 +316,57 @@ pub fn save_history(
     history: Option<(usize, Option<&EditOp>)>,
 ) -> Result<(), AppServiceError> {
     let tx = storage.conn_mut().transaction()?;
+    let correction = history
+        .and_then(|(_, op)| op)
+        .filter(|op| super::is_subtitle_edit(op));
+    if let Some(op) = correction {
+        let before = &op.removed[0];
+        let after = &op.inserted[0];
+        let id = after.id.0.to_string();
+        let changed = tx.execute(
+            "UPDATE segment SET text=?1, translation=?2, needs_text=?3
+                WHERE workspace_id=?4 AND id=?5 AND text=?6 AND COALESCE(translation, '')=?7",
+            params![
+                after.text,
+                after.translation,
+                after.needs_text,
+                workspace_id,
+                id,
+                before.text,
+                before.translation
+            ],
+        )?;
+        if changed != 1 {
+            return Err(el_model::ModelError::EditConflict.into());
+        }
+        if before.text != after.text {
+            tx.execute("DELETE FROM word_timing WHERE segment_id=?1", [id])?;
+        }
+    } else {
+        replace_snapshot(&tx, workspace_id, segments)?;
+    }
+    if let Some((redo_count, edit)) = history {
+        let count = if let Some(op) = edit {
+            tx.execute("DELETE FROM segment_edit_log WHERE id IN (SELECT id FROM segment_edit_log WHERE workspace_id = ?1 ORDER BY id DESC LIMIT ?2)", params![workspace_id, redo_count])?;
+            push_edit_log(&tx, workspace_id, op)?;
+            0
+        } else {
+            redo_count
+        };
+        tx.execute(
+            "INSERT OR REPLACE INTO setting (key, value_json) VALUES (?1, ?2)",
+            params![format!("segment.redo.{workspace_id}"), count.to_string()],
+        )?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+fn replace_snapshot(
+    tx: &rusqlite::Transaction,
+    workspace_id: &str,
+    segments: &SegmentList,
+) -> Result<(), AppServiceError> {
     tx.execute(
         "DELETE FROM segment WHERE workspace_id = ?1",
         [workspace_id],
@@ -322,7 +396,7 @@ pub fn save_history(
     {
         let mut wt_stmt = tx.prepare(
             "INSERT INTO word_timing (segment_id, token_index, start_ms, end_ms, source)
-             VALUES (?1, ?2, ?3, ?4, 'forced_align')",
+             VALUES (?1, ?2, ?3, ?4, ?5)",
         )?;
         for seg in segments.as_slice() {
             let sid = seg.id.0.to_string();
@@ -332,24 +406,11 @@ pub fn save_history(
                     i64::from(wt.token_index),
                     wt.start.0,
                     wt.end.0,
+                    timing_source(wt.source),
                 ])?;
             }
         }
     }
-    if let Some((redo_count, edit)) = history {
-        let count = if let Some(op) = edit {
-            tx.execute("DELETE FROM segment_edit_log WHERE id IN (SELECT id FROM segment_edit_log WHERE workspace_id = ?1 ORDER BY id DESC LIMIT ?2)", params![workspace_id, redo_count])?;
-            push_edit_log(&tx, workspace_id, op)?;
-            0
-        } else {
-            redo_count
-        };
-        tx.execute(
-            "INSERT OR REPLACE INTO setting (key, value_json) VALUES (?1, ?2)",
-            params![format!("segment.redo.{workspace_id}"), count.to_string()],
-        )?;
-    }
-    tx.commit()?;
     Ok(())
 }
 

@@ -319,6 +319,33 @@ impl SegmentList {
         Ok(())
     }
 
+    /// Edits both subtitle columns in a single undoable operation (CWE-010).
+    ///
+    /// # Errors
+    /// Returns a model error if the segment is missing or the edit is invalid.
+    pub fn edit_subtitle(
+        &self,
+        id: SegmentId,
+        text: &str,
+        translation: &str,
+    ) -> Result<(Self, EditOp), ModelError> {
+        let index = self.index_of(id)?;
+        let old = &self.segments[index];
+        let mut updated = old.clone();
+        if text != old.text {
+            text.clone_into(&mut updated.text);
+            updated.needs_text = text.trim().is_empty();
+            updated.words.clear();
+        }
+        translation.clone_into(&mut updated.translation);
+        let op = EditOp {
+            index,
+            removed: vec![old.clone()],
+            inserted: vec![updated],
+        };
+        Ok((self.apply(&op)?, op))
+    }
+
     /// Applies an [`EditOp`] and returns the resulting [`SegmentList`].
     ///
     /// # Errors
@@ -751,6 +778,26 @@ mod tests {
 
     fn seg(id: u128, start: i64, end: i64, text: &str) -> Segment {
         Segment::new(SegmentId::from_u128(id), Ms(start), Ms(end), text)
+    }
+
+    #[test]
+    fn cwe_010_translation_preserves_word_times_and_undo_recovers_them() -> Result<(), ModelError> {
+        let mut original = seg(1, 0, 1000, "hello");
+        original.words.push(WordTiming {
+            token_index: 0,
+            start: Ms(0),
+            end: Ms(900),
+            source: TimingSource::EnhancedLrc,
+        });
+        let id = original.id;
+        let list = SegmentList::new(vec![original], Ms(1000))?;
+        let (translated, _) = list.edit_subtitle(id, "hello", "你好")?;
+        assert_eq!(translated.as_slice()[0].words, list.as_slice()[0].words);
+        let (edited, op) = translated.edit_subtitle(id, "", "你好")?;
+        assert!(edited.as_slice()[0].needs_text);
+        assert_eq!(edited.as_slice()[0].words.len(), 0);
+        assert_eq!(edited.undo(&op)?, translated);
+        Ok(())
     }
 
     #[test]

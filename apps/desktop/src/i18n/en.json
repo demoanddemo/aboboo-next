@@ -13,6 +13,20 @@
     "library": "Library & Vocab",
     "settings": "Settings & About"
   },
+  "subtitleEditor": {
+    "title": "Edit subtitles",
+    "open": "Double-click to edit text and translation",
+    "text": "Original",
+    "translation": "Translation",
+    "hint": "Enter for next · Shift + Enter for a new line · Tab to switch · Esc to discard unsaved changes",
+    "play": "Play sentence",
+    "done": "Save and close",
+    "saved": "Saved to workspace",
+    "pending": "Unsaved",
+    "saving": "Saving…",
+    "failed": "Save failed. Draft retained.",
+    "retry": "Retry save"
+  },
   "planEditor": {
     "manage": "Edit plan",
     "new": "New",
