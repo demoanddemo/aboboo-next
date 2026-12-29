@@ -9,13 +9,13 @@ cpal = "0.15"
 el-ffi-stretch = { path = "../el-ffi-stretch" }
 memmap2 = "0.9"
 rtrb = "0.3"
-sha2 = "0.10"
+sha2 = "0.11"
 symphonia = { version = "0.5", features = ["mp3", "wav", "flac", "aac", "ogg", "pcm", "isomp4"] }
+tempfile = "3"
 thiserror = "2"
 
 [dev-dependencies]
 hound = "3.5"
-tempfile = "3"
 
 [lints]
 workspace = true

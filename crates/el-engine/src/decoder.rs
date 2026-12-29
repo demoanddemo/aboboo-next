@@ -13,7 +13,7 @@ use symphonia::core::meta::MetadataOptions;
 use symphonia::core::probe::Hint;
 
 use crate::error::EngineError;
-use crate::pcm_cache::{compute_quick_hash, PcmCacheWriter};
+use crate::pcm_cache::{compute_quick_hash, source_digest, PcmCacheReader, PcmCacheWriter};
 
 /// Maximum PCM cache sample rate (`ARCH §4`).
 const MAX_CACHE_SAMPLE_RATE: u32 = 48_000;
@@ -47,46 +47,70 @@ pub fn decode_to_pcm_cache(
     target_channels: u16,
     ffmpeg_bin: Option<&Path>,
 ) -> Result<DecodedMediaInfo, EngineError> {
+    let original = std::fs::metadata(media_path)?;
     let quick_hash = compute_quick_hash(media_path)?;
     let pcm_path = cache_dir.join(format!("{quick_hash}.pcm"));
     let channels = target_channels.clamp(1, 2);
 
-    match decode_with_symphonia(media_path, &pcm_path, channels) {
-        Ok((sample_rate, total_frames)) => Ok(DecodedMediaInfo {
-            quick_hash,
-            pcm_path,
-            sample_rate,
-            channels,
-            total_frames,
-            used_ffmpeg_fallback: false,
-        }),
-        Err(sym_err) => {
-            let ffmpeg_exe = ffmpeg_bin.unwrap_or_else(|| Path::new("ffmpeg"));
-            match decode_with_ffmpeg(media_path, &pcm_path, channels, ffmpeg_exe) {
-                Ok((sample_rate, total_frames)) => Ok(DecodedMediaInfo {
-                    quick_hash,
-                    pcm_path,
-                    sample_rate,
-                    channels,
-                    total_frames,
-                    used_ffmpeg_fallback: true,
-                }),
-                Err(ff_err) => {
-                    let format = media_path
-                        .extension()
-                        .and_then(|e| e.to_str())
-                        .unwrap_or("unknown")
-                        .to_ascii_uppercase();
-                    Err(EngineError::DecodeFailed {
-                        path: media_path.to_path_buf(),
-                        format,
-                        symphonia_err: sym_err,
-                        ffmpeg_err: ff_err,
-                    })
-                }
-            }
+    // A workspace quick hash samples only the ends. Never reuse it alone as
+    // evidence that the middle of the recording is unchanged.
+    let source = source_digest(media_path)?;
+    let check_source = || -> Result<(), EngineError> {
+        let current = std::fs::metadata(media_path)?;
+        if current.len() != original.len() || current.modified().ok() != original.modified().ok() {
+            return Err(std::io::Error::other("media changed while opening").into());
+        }
+        Ok(())
+    };
+    if let Ok(reader) = PcmCacheReader::open(&pcm_path) {
+        if let Some(used_ffmpeg_fallback) = reader.cached_decoder(&source, channels) {
+            check_source()?;
+            let header = reader.header();
+            return Ok(DecodedMediaInfo {
+                quick_hash,
+                pcm_path,
+                sample_rate: header.sample_rate,
+                channels,
+                total_frames: header.written_frames,
+                used_ffmpeg_fallback,
+            });
         }
     }
+
+    // PLY-001: active audio streams may still map the last published file.
+    // Both decoders truncate their destination, so only give them a private path.
+    std::fs::create_dir_all(cache_dir)?;
+    let staging = tempfile::NamedTempFile::new_in(cache_dir)?.into_temp_path();
+    let (sample_rate, total_frames, used_ffmpeg_fallback) =
+        match decode_with_symphonia(media_path, &staging, channels) {
+            Ok((rate, frames)) => (rate, frames, false),
+            Err(symphonia_err) => {
+                let ffmpeg_exe = ffmpeg_bin.unwrap_or_else(|| Path::new("ffmpeg"));
+                let (rate, frames) = decode_with_ffmpeg(media_path, &staging, channels, ffmpeg_exe)
+                    .map_err(|ffmpeg_err| EngineError::DecodeFailed {
+                        path: media_path.to_path_buf(),
+                        format: media_path
+                            .extension()
+                            .and_then(|e| e.to_str())
+                            .unwrap_or("unknown")
+                            .to_ascii_uppercase(),
+                        symphonia_err,
+                        ffmpeg_err,
+                    })?;
+                (rate, frames, true)
+            }
+        };
+    PcmCacheReader::seal(&staging, &source, used_ffmpeg_fallback)?;
+    check_source()?;
+    staging.persist(&pcm_path).map_err(|err| err.error)?;
+    Ok(DecodedMediaInfo {
+        quick_hash,
+        pcm_path,
+        sample_rate,
+        channels,
+        total_frames,
+        used_ffmpeg_fallback,
+    })
 }
 
 fn decode_with_symphonia(

@@ -4,6 +4,7 @@ pub mod dictation;
 pub mod m3;
 pub mod m5;
 mod persistence;
+mod repeat_plans;
 pub mod speaking;
 
 use el_dsp::{
@@ -91,6 +92,8 @@ pub struct SegmentDto {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkspaceSnapshot {
+    /// Diagnostic when opening the default output failed. Headless mode has no error.
+    pub output_error: Option<String>,
     /// Media quick hash (used for `el://peaks/<quickHash>/<level>`).
     pub quick_hash: String,
     /// Display title.
@@ -127,6 +130,16 @@ pub struct PlaybackSnapshot {
     pub current_segment_id: Option<String>,
     /// Active A-B region, if any.
     pub region: Option<Region>,
+    /// Built-in plan identifier (PLY-043).
+    pub plan_id: String,
+    /// Passes per round.
+    pub pass_count: usize,
+    /// Configured rounds, absent for unlimited.
+    pub loop_count: Option<u16>,
+    /// Subtitle visibility override for the current pass.
+    pub text_view: el_repeat::TextView,
+    /// Remaining post-pass wait in milliseconds.
+    pub wait_ms: u32,
     /// Zero-based pass index.
     pub pass_index: usize,
     /// Zero-based loop index.
@@ -239,6 +252,20 @@ impl AppService {
         media_path: &Path,
         headless: bool,
     ) -> Result<WorkspaceSnapshot, AppServiceError> {
+        self.open_media_with_output(media_path, |reader| {
+            if headless {
+                Ok(None)
+            } else {
+                CpalOutput::open_default(Arc::new(reader)).map(Some)
+            }
+        })
+    }
+
+    fn open_media_with_output(
+        &mut self,
+        media_path: &Path,
+        open_output: impl FnOnce(PcmCacheReader) -> Result<Option<CpalOutput>, EngineError>,
+    ) -> Result<WorkspaceSnapshot, AppServiceError> {
         let pcm_dir = self.data_dir.join("cache").join("pcm");
         let peaks_dir = self.data_dir.join("cache").join("peaks");
         fs::create_dir_all(&peaks_dir)?;
@@ -290,19 +317,22 @@ impl AppService {
                 (
                     Ms(0),
                     first_seg_id,
-                    RepeatMode::Marked,
+                    RepeatMode::from_name(&settings.playback.default_repeat_mode),
                     settings.playback.default_rate,
                     settings.playback.default_volume,
                 )
             };
 
-        let output = if headless {
-            None
-        } else {
-            CpalOutput::open_default(Arc::new(reader)).ok()
+        // PLY-007, TODO(Q-006): preserve editing when the default device is unavailable.
+        let (output, output_error) = match open_output(reader) {
+            Ok(device) => (device, None),
+            Err(err) => (None, Some(err.to_string())),
         };
 
+        let (plan, loops) = repeat_plans::restore(&self.storage, &loaded.workspace_id)?;
         let repeat_state = RepeatState {
+            plan,
+            loops,
             mode: resume_mode,
             current_segment: resume_seg,
             pos: resume_pos,
@@ -310,6 +340,7 @@ impl AppService {
         };
 
         let snapshot = WorkspaceSnapshot {
+            output_error,
             quick_hash: info.quick_hash.clone(),
             title,
             sample_rate: header.sample_rate,
@@ -363,6 +394,21 @@ impl AppService {
         self.apply_repeat_event(RepeatEvent::Action(action))
     }
 
+    /// Cycles repeat modes using the current service state (KEY, Alt+F).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AppServiceError::NoActiveSession`] if no media is open.
+    pub fn cycle_repeat_mode(&mut self) -> Result<PlaybackSnapshot, AppServiceError> {
+        let mode = self
+            .session
+            .as_ref()
+            .ok_or(AppServiceError::NoActiveSession)?
+            .repeat_state
+            .mode;
+        self.set_repeat_mode(mode.next())
+    }
+
     /// Switches the active [`RepeatMode`].
     ///
     /// # Errors
@@ -395,10 +441,7 @@ impl AppService {
         segment_index: Option<usize>,
     ) -> Result<PlaybackSnapshot, AppServiceError> {
         if let Some(session) = self.session.as_mut() {
-            if session.repeat_state.region.is_some()
-                || session.saved_loops_before_region.is_some()
-                || session.saved_mode_before_region.is_some()
-            {
+            if button == Button::Left && session.saved_mode_before_region.is_some() {
                 if let Some(prev_loops) = session.saved_loops_before_region.take() {
                     session.repeat_state.loops = prev_loops;
                 }
@@ -427,13 +470,19 @@ impl AppService {
             .as_mut()
             .ok_or(AppServiceError::NoActiveSession)?;
         session.toolbar_rate = rate.clamp(0.3, 3.0);
-        if let Some(out) = session.output.as_mut() {
+        // PLY-042: toolbar changes apply to inherited values only.
+        let inherits = session
+            .repeat_state
+            .active_pass()
+            .is_none_or(|pass| matches!(pass.rate, el_repeat::PassValue::Default));
+        if let Some(out) = session.output.as_mut().filter(|_| inherits) {
             let _ = out.cmd_tx.push(TransportCmd::SetRate(session.toolbar_rate));
         }
         let _ = persistence::save_playback_state(
             &self.storage,
             &session.workspace_id,
             &session.repeat_state,
+            session.saved_mode_before_region,
             session.toolbar_rate,
             session.toolbar_volume,
         );
@@ -451,7 +500,12 @@ impl AppService {
             .as_mut()
             .ok_or(AppServiceError::NoActiveSession)?;
         session.toolbar_volume = volume.clamp(0.0, 2.0);
-        if let Some(out) = session.output.as_mut() {
+        // PLY-042: toolbar changes apply to inherited values only.
+        let inherits = session
+            .repeat_state
+            .active_pass()
+            .is_none_or(|pass| matches!(pass.volume, el_repeat::PassValue::Default));
+        if let Some(out) = session.output.as_mut().filter(|_| inherits) {
             let _ = out
                 .cmd_tx
                 .push(TransportCmd::SetVolume(session.toolbar_volume));
@@ -460,6 +514,7 @@ impl AppService {
             &self.storage,
             &session.workspace_id,
             &session.repeat_state,
+            session.saved_mode_before_region,
             session.toolbar_rate,
             session.toolbar_volume,
         );
@@ -833,18 +888,6 @@ impl AppService {
         Ok(segments_to_dtos(&session.segments))
     }
 
-    /// Updates loop count (`Loops::Forever` or `Loops::Count(n)`).
-    ///
-    /// # Errors
-    ///
-    /// Returns [`AppServiceError::NoActiveSession`] if no media is open.
-    pub fn set_loops(&mut self, loops: Loops) -> Result<PlaybackSnapshot, AppServiceError> {
-        if let Some(session) = self.session.as_mut() {
-            session.saved_loops_before_region = None;
-        }
-        self.apply_repeat_event(RepeatEvent::SetLoops(loops))
-    }
-
     /// Polls audio engine events and returns the latest [`PlaybackSnapshot`].
     pub fn poll_playback(&mut self) -> Option<PlaybackSnapshot> {
         let session = self.session.as_mut()?;
@@ -856,6 +899,12 @@ impl AppService {
                 .position_frame
                 .load(std::sync::atomic::Ordering::Relaxed);
             session.repeat_state.pos = Frames(frame).to_ms(session.sample_rate);
+            if session.repeat_state.mode != RepeatMode::Marked {
+                let segments = session.segments.as_slice();
+                let idx = segments.partition_point(|seg| seg.start <= session.repeat_state.pos);
+                session.repeat_state.current_segment =
+                    segments.get(idx.saturating_sub(1)).map(|seg| seg.id);
+            }
             while let Ok(ev) = out.evt_rx.pop() {
                 match ev {
                     TransportEvent::RangeFinished { token } => finished_tokens.push(token),
@@ -1414,16 +1463,16 @@ impl AppService {
                 .session
                 .as_mut()
                 .ok_or(AppServiceError::NoActiveSession)?;
-            if session.saved_loops_before_region.is_none() {
+            // Explicit Range mode honors PLY-041. Temporary A-B from other
+            // modes keeps the established infinite loop until cleared.
+            if session.repeat_state.mode != RepeatMode::Range {
                 session.saved_loops_before_region = Some(session.repeat_state.loops);
-            }
-            if session.saved_mode_before_region.is_none() {
                 session.saved_mode_before_region = Some(session.repeat_state.mode);
+                session.repeat_state.loops = Loops::Forever;
+                session.repeat_state.mode = RepeatMode::Range;
             }
-            session.repeat_state.loops = Loops::Forever;
-            session.repeat_state.mode = RepeatMode::TwoKey;
         }
-        let min_end = Ms(to.0.max(from.0 + 120));
+        let min_end = Ms(to.0.max(from.0.saturating_add(120)));
         self.apply_repeat_event(RepeatEvent::DragSelect { from, to: min_end })
     }
 
@@ -1433,33 +1482,18 @@ impl AppService {
     ///
     /// Returns [`AppServiceError::NoActiveSession`] if no media is open.
     pub fn clear_region(&mut self) -> Result<PlaybackSnapshot, AppServiceError> {
-        let should_pause = {
-            let session = self
-                .session
-                .as_mut()
-                .ok_or(AppServiceError::NoActiveSession)?;
-            if let Some(prev_loops) = session.saved_loops_before_region.take() {
-                session.repeat_state.loops = prev_loops;
-            }
-            if let Some(prev_mode) = session.saved_mode_before_region.take() {
-                session.repeat_state.mode = prev_mode;
-            }
-            session.repeat_state.region = None;
-            session.wait_deadline = None;
-            matches!(
-                session.repeat_state.phase,
-                el_repeat::Phase::Playing | el_repeat::Phase::WaitingPause
-            )
-        };
-        if should_pause {
-            self.apply_repeat_event(RepeatEvent::Action(Action::TransportToggle))
-        } else {
-            let session = self
-                .session
-                .as_ref()
-                .ok_or(AppServiceError::NoActiveSession)?;
-            Ok(build_playback_snapshot(session))
+        let session = self
+            .session
+            .as_mut()
+            .ok_or(AppServiceError::NoActiveSession)?;
+        if let Some(loops) = session.saved_loops_before_region.take() {
+            session.repeat_state.loops = loops;
         }
+        if let Some(mode) = session.saved_mode_before_region.take() {
+            session.repeat_state.mode = mode;
+        }
+        session.wait_deadline = None;
+        self.apply_repeat_event(RepeatEvent::ClearRegion)
     }
 
     /// Toggles whether a segment is marked for `Marked` repeat mode.
@@ -1528,6 +1562,7 @@ impl AppService {
             &self.storage,
             &session.workspace_id,
             &session.repeat_state,
+            session.saved_mode_before_region,
             session.toolbar_rate,
             session.toolbar_volume,
         );
@@ -1598,6 +1633,30 @@ fn build_playback_snapshot(session: &ActiveSession) -> PlaybackSnapshot {
             .current_segment
             .map(|id| id.0.to_string()),
         region: session.repeat_state.region,
+        plan_id: session.repeat_state.plan.id.clone(),
+        pass_count: session.repeat_state.plan.passes.len(),
+        loop_count: match session.repeat_state.loops {
+            Loops::Count(count) => Some(count),
+            Loops::Forever => None,
+        },
+        text_view: session
+            .repeat_state
+            .active_pass()
+            .map_or_default(|pass| pass.text_view),
+        wait_ms: session
+            .wait_deadline
+            .filter(|(_, token)| {
+                session.repeat_state.phase == Phase::WaitingPause
+                    && *token == session.repeat_state.active_token
+            })
+            .map_or(0, |(deadline, _)| {
+                u32::try_from(
+                    deadline
+                        .saturating_duration_since(std::time::Instant::now())
+                        .as_millis(),
+                )
+                .unwrap_or(u32::MAX)
+            }),
         pass_index: session.repeat_state.pass_index,
         loop_index: session.repeat_state.loop_index,
         rate: session.toolbar_rate,
@@ -1629,7 +1688,20 @@ fn ensure_peaks_and_segments(
     existing_segments: Option<SegmentList>,
 ) -> Result<SegmentList, AppServiceError> {
     let header = reader.header();
-    let need_peaks = !peaks_path.exists();
+    // T-101b: old or damaged peaks, including stale peaks left by a failed
+    // open or a separate export, must never be paired with another PCM file.
+    let bins: u64 = el_dsp::PEAK_LEVELS
+        .iter()
+        .map(|&width| header.written_frames.div_ceil(width as u64))
+        .sum();
+    // A 32-byte level directory, four bytes per min/max pair and a 32-byte digest.
+    let expected_bytes = 64 + bins * 4;
+    let need_peaks = !fs::metadata(peaks_path).is_ok_and(|m| m.len() == expected_bytes)
+        || !fs::read(peaks_path).is_ok_and(|bytes| {
+            bytes
+                .split_last_chunk::<32>()
+                .is_some_and(|(payload, digest)| reader.derived_digest(payload) == *digest)
+        });
     let preloaded_sub = if existing_segments.is_none() {
         load_same_name_segments(media_path, duration_ms)
     } else {
@@ -1648,7 +1720,11 @@ fn ensure_peaks_and_segments(
 
     if need_peaks {
         let pyramid = compute_peaks(&all_pcm, header.channels);
-        fs::write(peaks_path, encode_peaks_file(&pyramid))?;
+        let mut payload = encode_peaks_file(&pyramid);
+        // The protocol serves only the level ranges declared in the header.
+        let digest = reader.derived_digest(&payload);
+        payload.extend_from_slice(&digest);
+        fs::write(peaks_path, payload)?;
     }
 
     if let Some(existing) = existing_segments {
@@ -2207,6 +2283,26 @@ mod tests {
 
         let mut svc = AppService::new_in_memory(dir.path().join("data"))?;
         let ws = svc.open_media(&wav_path, true)?;
+        assert!(ws.output_error.is_none());
+        // T-101b: a damaged waveform must not survive a PCM cache hit.
+        let peaks = dir
+            .path()
+            .join("data/cache/peaks")
+            .join(format!("{}.peaks", ws.quick_hash));
+        let good = fs::read(&peaks)?;
+        let mut damaged = good.clone();
+        damaged[32] ^= 1;
+        fs::write(&peaks, damaged)?;
+        svc.open_media(&wav_path, true)?;
+        assert!(fs::read(&peaks)? == good);
+        // PLY-007: keep the document editable if the audio device cannot start.
+        let ws = svc.open_media_with_output(&wav_path, |_| {
+            Err(EngineError::Io(std::io::Error::other("device unavailable")))
+        })?;
+        assert!(ws
+            .output_error
+            .as_deref()
+            .is_some_and(|msg| msg.contains("device unavailable")));
         assert_eq!(ws.segments.len(), 2);
         assert_eq!(ws.segments[0].text, "First sentence");
         assert_eq!(ws.segments[1].text, "Second sentence");
@@ -2255,14 +2351,64 @@ mod tests {
             let ws = svc.open_media(&wav_path, true)?;
             assert_eq!(ws.segments[0].text, "From LRC");
             svc.set_rate(1.25)?;
-            svc.set_repeat_mode(RepeatMode::OneKey)?;
+            svc.set_repeat_mode(RepeatMode::Range)?;
         }
 
         // Reopen with persistent user.db -> resumes rate and mode (PLY-009).
         let mut svc2 = AppService::new(&data_dir)?;
         let ws2 = svc2.open_media(&wav_path, true)?;
         assert!((ws2.rate - 1.25).abs() < 0.01);
-        assert_eq!(ws2.repeat_mode, RepeatMode::OneKey);
+        assert_eq!(ws2.repeat_mode, RepeatMode::Range);
+        // PLY-009: legacy rows migrate on the next successful playback action.
+        for name in ["oneKey", "twoKey"] {
+            svc2.storage
+                .conn()
+                .execute("UPDATE playback_state SET repeat_mode = ?1", [name])?;
+            assert_eq!(
+                svc2.open_media(&wav_path, true)?.repeat_mode,
+                RepeatMode::Range
+            );
+            assert_eq!(
+                svc2.cycle_repeat_mode()?.repeat_mode,
+                RepeatMode::Continuous
+            );
+            assert_eq!(svc2.cycle_repeat_mode()?.repeat_mode, RepeatMode::Marked);
+            svc2.cycle_repeat_mode()?;
+            let saved: String = svc2.storage.conn().query_row(
+                "SELECT repeat_mode FROM playback_state",
+                [],
+                |row| row.get(0),
+            )?;
+            assert_eq!(saved, "range");
+        }
+        // PLY-040/043/048: selected Range uses finite rounds, with a live post-pass wait.
+        assert!(svc2.set_repeat_plan("missing").is_err());
+        assert!(svc2.set_loops(Loops::Count(100)).is_err());
+        svc2.set_repeat_plan("builtin-listening")?;
+        svc2.set_loops(Loops::Count(3))?;
+        let snap = svc2.play_region(Ms(100), Ms(600))?;
+        assert_eq!(
+            (
+                snap.pass_count,
+                snap.loop_count,
+                snap.text_view == el_repeat::TextView::HideText
+            ),
+            (3, Some(3), true)
+        );
+        let token = svc2
+            .session
+            .as_ref()
+            .ok_or("no session")?
+            .repeat_state
+            .active_token;
+        let wait = svc2.apply_repeat_event(RepeatEvent::RangeFinished { token })?;
+        assert_eq!(wait.phase, Phase::WaitingPause);
+        assert!(wait.wait_ms <= 500);
+        let paused = svc2.dispatch_action(Action::TransportToggle)?;
+        assert_eq!(paused.wait_ms, 0);
+        let resumed = svc2.dispatch_action(Action::TransportToggle)?;
+        assert_eq!(resumed.pass_index, 1);
+        assert_eq!(resumed.text_view, el_repeat::TextView::HideText);
         Ok(())
     }
 
@@ -2385,7 +2531,11 @@ mod tests {
         let removed = m3::toggle_bookmark(svc.storage(), &ws_id, 1, Ms(200), Some(Ms(800)))?;
         assert!(removed.is_none());
 
-        // Repeat plans (3 builtin + custom)
+        // PLY-043/044: expose all four built-ins alongside stored custom plans.
+        assert_eq!(
+            m3::list_repeat_plans(svc.storage())?,
+            el_repeat::RepeatPlan::builtins()
+        );
         let custom = m3::save_custom_plan(
             svc.storage(),
             &el_repeat::RepeatPlan {
@@ -2395,7 +2545,9 @@ mod tests {
                 passes: vec![el_repeat::Pass::default()],
             },
         )?;
-        assert_eq!(m3::list_repeat_plans(svc.storage())?.len(), 4);
+        let plans = m3::list_repeat_plans(svc.storage())?;
+        assert_eq!(plans.len(), 5);
+        assert_eq!(plans.last(), Some(&custom));
         assert!(m3::delete_custom_plan(svc.storage(), &custom.id)?);
         assert!(!m3::delete_custom_plan(svc.storage(), "builtin-simple")?);
 
@@ -2660,7 +2812,7 @@ mod tests {
         svc.open_media(&wav, true)?;
         let snap1 = svc.play_region(Ms(200), Ms(500))?;
         assert_eq!(snap1.pos_ms, 200);
-        assert_eq!(snap1.repeat_mode, RepeatMode::TwoKey);
+        assert_eq!(snap1.repeat_mode, RepeatMode::Range);
         assert_eq!(
             svc.session.as_ref().map(|s| s.repeat_state.loops),
             Some(Loops::Forever)
@@ -2695,6 +2847,96 @@ mod tests {
             .as_ref()
             .and_then(|s| s.repeat_state.region)
             .is_none());
+        Ok(())
+    }
+    #[test]
+    fn ply_044_custom_plans_restore_per_workspace() -> Result<(), Box<dyn std::error::Error>> {
+        use el_repeat::{Pass, PassValue, PostPause, RepeatPlan, TextView};
+        let dir = tempdir()?;
+        let data = dir.path().join("data");
+        let wav = dir.path().join("lesson.wav");
+        let other = dir.path().join("other.wav");
+        for (path, sample) in [(&wav, 2_i16), (&other, 3_i16)] {
+            let mut writer = WavWriter::create(
+                path,
+                WavSpec {
+                    channels: 1,
+                    sample_rate: 16000,
+                    bits_per_sample: 16,
+                    sample_format: SampleFormat::Int,
+                },
+            )?;
+            for _ in 0..16000 {
+                writer.write_sample(sample)?;
+            }
+            writer.finalize()?;
+            fs::write(path.with_extension("lrc"), "[00:00.00]Lesson\n")?;
+        }
+        let mut svc = AppService::new(&data)?;
+        svc.open_media(&wav, true)?;
+        let mut plan = RepeatPlan {
+            id: String::new(),
+            builtin: false,
+            name: " Practice ".into(),
+            passes: vec![
+                Pass {
+                    rate: PassValue::Fixed(0.75),
+                    volume: PassValue::Fixed(0.6),
+                    post_pause: PostPause::Fixed(Ms(300)),
+                    text_view: TextView::TranslationOnly,
+                },
+                Pass {
+                    text_view: TextView::ShowAll,
+                    ..Pass::default()
+                },
+            ],
+        };
+        let snap = svc.save_repeat_plan(&plan)?;
+        plan.id.clone_from(&snap.plan_id);
+        assert_eq!(snap.text_view, TextView::TranslationOnly);
+        plan.name = "Renamed".into();
+        assert_eq!(svc.save_repeat_plan(&plan)?.plan_id, plan.id);
+        svc.set_loops(Loops::Count(5))?;
+        svc.play_region(Ms(100), Ms(500))?;
+        drop(svc);
+        let mut svc = AppService::new(&data)?;
+        svc.open_media(&other, true)?;
+        let other_snap = svc.poll_playback().ok_or("no snapshot")?;
+        assert_eq!(other_snap.plan_id, "builtin-simple");
+        assert_eq!(other_snap.loop_count, Some(1));
+        svc.set_loops(Loops::Forever)?;
+        svc.open_media(&wav, true)?;
+        let restored = svc.poll_playback().ok_or("no snapshot")?;
+        assert_eq!(restored.plan_id, plan.id);
+        assert_eq!(restored.loop_count, Some(5));
+        assert_eq!(restored.repeat_mode, RepeatMode::Marked);
+        assert_eq!(restored.phase, Phase::Idle);
+        assert_eq!(m3::list_repeat_plans(svc.storage())?.last(), Some(&plan));
+        assert!(svc.delete_repeat_plan("builtin-simple").is_err());
+        assert_eq!(svc.delete_repeat_plan(&plan.id)?.plan_id, "builtin-simple");
+        svc.open_media(&other, true)?;
+        assert_eq!(svc.poll_playback().ok_or("no snapshot")?.loop_count, None);
+        svc.open_media(&wav, true)?;
+        assert_eq!(
+            svc.poll_playback().ok_or("no snapshot")?.plan_id,
+            "builtin-simple"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn ply_044_reject_invalid_plan_edits() -> Result<(), Box<dyn std::error::Error>> {
+        let storage = Storage::open_in_memory()?;
+        let mut plan = el_repeat::RepeatPlan::simple();
+        assert!(m3::save_custom_plan(&storage, &plan).is_err());
+        plan.builtin = false;
+        assert!(m3::save_custom_plan(&storage, &plan).is_err());
+        plan.id.clear();
+        plan.passes[0].rate = el_repeat::PassValue::Fixed(3.5);
+        assert!(m3::save_custom_plan(&storage, &plan).is_err());
+        plan.passes.clear();
+        assert!(m3::save_custom_plan(&storage, &plan).is_err());
+        assert_eq!(m3::list_repeat_plans(&storage)?.len(), 4);
         Ok(())
     }
 }

@@ -1,6 +1,7 @@
+import { RepeatControls } from "../features/player/RepeatControls.js";
 import { getDefaultBindings, type KeyBinding, resolveKeyEvent } from "@echoloop/keymap";
 import type { SegmentClickEvent, WaveformSegment, WaveformStyle } from "@echoloop/waveform";
-import { WaveformCanvas } from "@echoloop/waveform";
+import { adjustView, nudge, page, timestamp, WaveformCanvas, type ViewRange } from "@echoloop/waveform";
 import { listen } from "@tauri-apps/api/event";
 import {
   AlignLeft,
@@ -126,6 +127,9 @@ export function App() {
   const [showSlideMode, setShowSlideMode] = useState(false);
   const [waveformLayout, setWaveformLayout] = useState<"dual" | "zoomOnly" | "textFocus">("dual");
   const [showWaveSettings, setShowWaveSettings] = useState(false);
+  const [follow, setFollow] = useState(true);
+  const [detailHeight, setDetailHeight] = useState(140);
+  const [detailOverride, setDetailOverride] = useState<ViewRange | null>(null);
   const [waveHeightPx, setWaveHeightPx] = useState(120);
   const [waveStyle, setWaveStyle] = useState<WaveformStyle>("envelope");
   const [showSegmentBounds, setShowSegmentBounds] = useState(true);
@@ -157,12 +161,6 @@ export function App() {
       } else if (ev.altKey && ev.key.toLowerCase() === "s") {
         ev.preventDefault();
         setShowSlideMode((v) => !v);
-      } else if (ev.key === "Home") {
-        ev.preventDefault();
-        void commands.clickWaveform(0, "left", false, 0).then((snap) => {
-          playheadMsRef.current = snap.posMs ?? 0;
-          setPlayback(snap);
-        });
       } else if (ev.key === "Escape") {
         setShowShortcuts(false);
         setShowWaveSettings(false);
@@ -233,20 +231,11 @@ export function App() {
     try {
       const ws = await commands.openMedia(trimmed);
       setWorkspace(ws);
-      setViewRange({ startMs: 0, endMs: Math.max(1000, ws.durationMs ?? 1000) });
-      playheadMsRef.current = 0;
-      setPlayback({
-        posMs: 0,
-        isPlaying: false,
-        phase: "idle",
-        repeatMode: ws.repeatMode,
-        currentSegmentId: ws.currentSegmentId,
-        region: null,
-        passIndex: 0,
-        loopIndex: 0,
-        rate: ws.rate,
-        volume: ws.volume,
-      });
+      setFollow(true);
+      setViewRange({ startMs: 0, endMs: ws.durationMs ?? 1000 });
+      const restored = await commands.pollPlayback();
+      playheadMsRef.current = restored?.posMs ?? 0;
+      setPlayback(restored);
       const bms = await commands.getBookmarks();
       setBookmarks(bms);
       setActiveTab("listen");
@@ -271,6 +260,7 @@ export function App() {
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent): void => {
+      if (e.defaultPrevented || (e.code === "Escape" && (showSlideMode || showShortcuts || showWaveSettings))) return;
       const target = e.target as HTMLElement | null;
       const targetIsInput =
         target !== null &&
@@ -299,6 +289,7 @@ export function App() {
 
       if (
         hit.id === "transport.toggle" ||
+        hit.id === "repeat.cycleMode" ||
         hit.id === "repeat.key1" ||
         hit.id === "repeat.key2" ||
         hit.id === "segment.prev" ||
@@ -325,7 +316,7 @@ export function App() {
     return () => {
       window.removeEventListener("keydown", onKeyDown);
     };
-  }, [bindings, isMac, playback, runRepeatAction]);
+  }, [bindings, isMac, playback, runRepeatAction, showSlideMode, showShortcuts, showWaveSettings]);
 
   useEffect(() => {
     if (workspace === null) return;
@@ -340,18 +331,8 @@ export function App() {
           if (cancelled || snap === null) return;
           const posMs = snap.posMs ?? 0;
           playheadMsRef.current = posMs;
-          if (snap.isPlaying) {
-            const totalDur = Math.max(1000, workspace.durationMs ?? 1000);
-            setViewRange((prev) => {
-              const span = prev.endMs - prev.startMs;
-              if (span >= totalDur - 50) return prev;
-              if (posMs >= prev.endMs || posMs < prev.startMs) {
-                const margin = Math.min(500, span * 0.1);
-                const nextStart = Math.max(0, Math.min(totalDur - span, posMs - margin));
-                return { startMs: nextStart, endMs: nextStart + span };
-              }
-              return prev;
-            });
+          if (follow && snap.isPlaying) {
+            setViewRange(prev => page(prev, workspace.durationMs ?? 1000, posMs));
           }
           setPlayback((prev) => {
             if (
@@ -360,6 +341,12 @@ export function App() {
               prev.phase === snap.phase &&
               prev.currentSegmentId === snap.currentSegmentId &&
               prev.repeatMode === snap.repeatMode &&
+              prev.passIndex === snap.passIndex &&
+              prev.loopIndex === snap.loopIndex &&
+              prev.planId === snap.planId &&
+              prev.loopCount === snap.loopCount &&
+              prev.textView === snap.textView &&
+              Math.ceil(prev.waitMs / 100) === Math.ceil(snap.waitMs / 100) &&
               (prev.region?.fromMs ?? null) === (snap.region?.fromMs ?? null) &&
               (prev.region?.toMs ?? null) === (snap.region?.toMs ?? null)
             ) {
@@ -376,7 +363,18 @@ export function App() {
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [workspace]);
+  }, [workspace, follow]);
+
+  const subtitleView = playback?.textView ?? "default";
+  const blindPass = subtitleView === "hideText" || (subtitleView === "default" && textRevealMode === "blind");
+  const displayText = (segment: SegmentViewDto) => {
+    if (subtitleView === "translationOnly") return segment.translation || t("planEditor.noTranslation");
+    if (subtitleView === "showAll" && segment.translation) return [segment.text, segment.translation].join(" · ");
+    return segment.text;
+  };
+  useEffect(() => {
+    setRevealedSegId(null);
+  }, [subtitleView, playback?.planId, playback?.passIndex, playback?.loopIndex, playback?.currentSegmentId, workspace?.quickHash]);
 
   const activeSegmentId = playback?.currentSegmentId ?? workspace?.currentSegmentId ?? null;
   const activeSegment = useMemo(() => {
@@ -384,22 +382,19 @@ export function App() {
     return workspace.segments.find((s) => s.id === activeSegmentId) ?? null;
   }, [activeSegmentId, workspace]);
 
+  const duration = workspace?.durationMs ?? 1000;
+  const detailStart = Math.max(0, (activeSegment?.startMs ?? 0) - 1000);
+  const detailEnd = Math.min(duration, (activeSegment?.endMs ?? 0) + 1000);
+  const detail = detailOverride ?? { startMs: detailStart, endMs: detailEnd };
   useEffect(() => {
-    if (workspace === null || activeSegment === null) return;
-    const totalDur = Math.max(1000, workspace.durationMs ?? 1000);
-    const segStart = activeSegment.startMs ?? 0;
-    const segEnd = activeSegment.endMs ?? segStart;
-    setViewRange((prev) => {
-      const span = prev.endMs - prev.startMs;
-      if (span >= totalDur - 50) return prev;
-      if (segStart < prev.startMs || segEnd > prev.endMs) {
-        const margin = Math.min(500, span * 0.12);
-        const nextStart = Math.max(0, Math.min(totalDur - span, segStart - margin));
-        return { startMs: nextStart, endMs: nextStart + span };
-      }
-      return prev;
-    });
-  }, [activeSegment, workspace]);
+    setDetailOverride(null);
+  }, [workspace?.quickHash, activeSegmentId, detailStart, detailEnd]);
+
+  useEffect(() => {
+    if (!follow || !activeSegment) return;
+    const position = playheadMsRef.current;
+    setViewRange(prev => page(prev, duration, position));
+  }, [activeSegment, duration, follow]);
 
   const difficultyBadge = useMemo(() => {
     if (workspace === null || workspace.segments.length === 0) return null;
@@ -463,7 +458,7 @@ export function App() {
 
   const handleSegmentClick = (ev: SegmentClickEvent): void => {
     if (workspace === null) return;
-    if (ev.button === "right" && ev.segmentId !== null) {
+    if (ev.button === "right" && playback?.repeatMode !== "range" && ev.segmentId !== null) {
       const target = workspace.segments.find((s) => s.id === ev.segmentId);
       if (target !== undefined) {
         void commands
@@ -524,15 +519,25 @@ export function App() {
       });
   };
 
+  // TODO(Q-009) Manual navigation holds the view until follow is enabled again.
+  const navigate = useCallback((factor: number, anchor: number, pan: number) => {
+    setFollow(false);
+    setViewRange(prev => adjustView(prev, duration, factor, anchor, pan));
+  }, [duration]);
+
+  const navigateDetail = useCallback((factor: number, anchor: number, pan: number) => {
+    setDetailOverride(prev => adjustView(prev ?? { startMs: detailStart, endMs: detailEnd },
+      duration, factor, anchor, pan));
+  }, [detailEnd, detailStart, duration]);
+
   const zoom = (factor: number): void => {
-    if (workspace === null) return;
-    const totalDur = workspace.durationMs ?? 1000;
-    const span = viewRange.endMs - viewRange.startMs;
-    const center = (viewRange.startMs + viewRange.endMs) / 2;
-    const nextSpan = Math.max(1000, Math.min(totalDur, span * factor));
-    const startMs = Math.max(0, Math.min(totalDur - nextSpan, center - nextSpan / 2));
-    setViewRange({ startMs, endMs: startMs + nextSpan });
+    if (waveformLayout === "zoomOnly") navigateDetail(factor, 0.5, 0);
+    else navigate(factor, 0.5, 0);
   };
+
+  const fromMs = playback?.region?.fromMs;
+  const toMs = playback?.region?.toMs;
+  const region = useMemo(() => fromMs == null || toMs == null ? null : { fromMs, toMs }, [fromMs, toMs]);
 
   return (
     <main className="mx-auto flex min-h-screen max-w-6xl flex-col gap-4 p-6 text-zinc-100">
@@ -698,6 +703,16 @@ export function App() {
         </div>
       )}
 
+      {workspace?.outputError && (
+        <div role="alert" className="rounded-md border border-rose-800 bg-rose-950/40 px-4 py-2 text-sm text-rose-300">
+          {t("player.outputUnavailable")}
+          <details className="mt-1 text-xs">
+            <summary className="cursor-pointer">{t("player.outputDetails")}</summary>
+            <p className="break-words">{workspace.outputError}</p>
+          </details>
+        </div>
+      )}
+
       {errorMsg !== null && (
         <div className="rounded-md border border-rose-800 bg-rose-950/40 px-4 py-2 text-sm text-rose-300">
           {errorMsg}
@@ -806,8 +821,10 @@ export function App() {
           activeSegment={activeSegment}
           hasWorkspace={workspace !== null}
           onCoursewareOpened={(ws) => {
+            setPlayback(null);
             setWorkspace(ws);
-            setViewRange({ startMs: 0, endMs: Math.max(1000, ws.durationMs ?? 1000) });
+            setFollow(true);
+            setViewRange({ startMs: 0, endMs: ws.durationMs ?? 1000 });
             playheadMsRef.current = 0;
             setActiveTab("listen");
           }}
@@ -902,13 +919,21 @@ export function App() {
                       type="button"
                       title={t("player.zoomReset")}
                       onClick={() => {
-                        setViewRange({ startMs: 0, endMs: workspace.durationMs ?? 1000 });
+                        setDetailOverride(null);
+                        setFollow(true);
+                        setViewRange({ startMs: 0, endMs: duration });
                       }}
                       className="el-group-btn"
                     >
                       <Maximize2 className="h-3.5 w-3.5" strokeWidth={1.85} />
                     </button>
                   </div>
+                  {waveformLayout !== "zoomOnly" && (
+                    <button type="button" aria-pressed={follow} data-active={follow}
+                      className="el-group-btn" onClick={() => { setFollow(!follow); }}>
+                      {t("player.follow")}
+                    </button>
+                  )}
                   <div className="el-group" title="切换波形区视图 (Alt+W)">
                     {(
                       [
@@ -982,16 +1007,17 @@ export function App() {
                             key={lbl}
                             type="button"
                             onClick={() => {
-                              const totalDur = Math.max(1000, workspace.durationMs ?? 1000);
+                              const setRange = waveformLayout === "zoomOnly" ? setDetailOverride : setViewRange;
+                              const totalDur = duration;
                               if (spanMs === 0 || spanMs >= totalDur) {
-                                setViewRange({ startMs: 0, endMs: totalDur });
+                                setRange({ startMs: 0, endMs: totalDur });
                               } else {
                                 const anchor = playheadMsRef.current;
                                 const nextStart = Math.max(
                                   0,
                                   Math.min(totalDur - spanMs, anchor - spanMs * 0.15),
                                 );
-                                setViewRange({ startMs: nextStart, endMs: nextStart + spanMs });
+                                setRange({ startMs: nextStart, endMs: nextStart + spanMs });
                               }
                             }}
                             className="el-group-btn px-2 text-[11px]"
@@ -1025,29 +1051,19 @@ export function App() {
                         ))}
                       </div>
                     </div>
-                    <div className="flex items-center gap-2">
-                      <span className="w-16 text-zinc-400">高度 {waveHeightPx}px</span>
-                      <input
-                        type="range"
-                        min={80}
-                        max={220}
-                        step={10}
-                        value={waveHeightPx}
-                        onChange={(e) => {
-                          setWaveHeightPx(Number(e.target.value));
-                        }}
-                        className="w-32"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setWaveHeightPx(120);
-                        }}
-                        className="el-btn el-btn-sm"
-                      >
-                        默认
-                      </button>
-                    </div>
+                    {([
+                      [t("player.mainHeight"), waveHeightPx, setWaveHeightPx, 120],
+                      [t("player.detailHeight"), detailHeight, setDetailHeight, 140],
+                    ] as const).map(([label, height, resize, initial]) => (
+                      <label key={label} className="flex items-center gap-2">
+                        <span className="text-zinc-400">{label} {height}px</span>
+                        <input type="range" min={80} max={280} step={10} value={height}
+                          onChange={e => { resize(Number(e.target.value)); }} className="w-28" />
+                        <button type="button" onClick={() => { resize(initial); }} className="el-btn el-btn-sm">
+                          {t("player.defaultHeight")}
+                        </button>
+                      </label>
+                    ))}
                   </div>
                   <div className="flex flex-col gap-2 border-t border-zinc-800 pt-2 sm:border-l sm:border-t-0 sm:pl-3 sm:pt-0">
                     <div className="flex items-center gap-2">
@@ -1130,14 +1146,8 @@ export function App() {
                   viewStartMs={viewRange.startMs}
                   viewEndMs={viewRange.endMs}
                   segments={waveformSegments}
-                  activeRegion={
-                    playback?.region
-                      ? {
-                          fromMs: playback.region.fromMs ?? 0,
-                          toMs: playback.region.toMs ?? 0,
-                        }
-                      : null
-                  }
+                  activeRegion={region}
+                  onNavigate={navigate}
                   playheadMsRef={playheadMsRef}
                   isPlaying={playback?.isPlaying ?? false}
                   playbackRate={playback?.rate ?? 1}
@@ -1152,9 +1162,26 @@ export function App() {
               )}
               <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-zinc-400">
                 <span>
-                  左键拖拽：框选区间复读 · 拖拽蓝边：微调句段边界 · 右键句段：切换标记 ·
+                  {t("player.waveHint")} · 左键拖拽：框选区间复读 · 拖拽蓝边：微调句段边界 · 右键句段：切换标记 ·
                   Shift+点击：切分句段 · Alt+W：切换视图
                 </span>
+                {region && (["fromMs", "toMs"] as const).map(edge => (
+                  <button key={edge} type="button" className="el-group-btn font-mono focus:ring-1 focus:ring-sky-400"
+                    title={t("player.nudge")} aria-label={(edge === "fromMs" ? "A " : "B ") + timestamp(region[edge]) + " " + t("player.nudge")}
+                    onClick={event => { event.currentTarget.focus(); }}
+                    onKeyDown={event => {
+                      if (event.key === "Tab") event.stopPropagation();
+                      if (event.altKey || event.ctrlKey || event.metaKey ||
+                        (event.key !== "ArrowLeft" && event.key !== "ArrowRight")) return;
+                      event.preventDefault();
+                      event.stopPropagation();
+                      const delta = (event.key === "ArrowLeft" ? -1 : 1) * (event.shiftKey ? 100 : 10);
+                      const next = nudge(region, edge, delta, duration);
+                      if (next[edge] !== region[edge]) handleRegionDrag(next);
+                    }}>
+                    {edge === "fromMs" ? "A" : "B"} {timestamp(region[edge])}
+                  </button>
+                ))}
                 {playback?.region !== null && playback?.region !== undefined && (
                   <button
                     type="button"
@@ -1168,15 +1195,14 @@ export function App() {
                     }}
                     className="rounded border border-emerald-700 bg-emerald-950/50 px-2 py-0.5 text-emerald-300 hover:bg-emerald-900/60"
                   >
-                    清除框选 ({formatMs(playback.region.fromMs ?? 0)} –{" "}
-                    {formatMs(playback.region.toMs ?? 0)})
+                    {t("player.clearAB")}
                   </button>
                 )}
               </div>
 
               {waveformLayout === "textFocus" && activeSegment !== null && (
                 <div className="mt-3 rounded-xl border border-sky-800/50 bg-sky-950/25 px-4 py-3 text-base leading-relaxed text-zinc-100">
-                  {textRevealMode === "blind" && revealedSegId !== activeSegment.id ? (
+                  {blindPass && revealedSegId !== activeSegment.id ? (
                     <button
                       type="button"
                       onClick={() => {
@@ -1186,8 +1212,8 @@ export function App() {
                     >
                       [盲听模式已隐藏原文 · 点击临时揭示当前句]
                     </button>
-                  ) : activeSegment.text.length > 0 ? (
-                    activeSegment.text
+                  ) : displayText(activeSegment).length > 0 ? (
+                    displayText(activeSegment)
                   ) : (
                     t("player.noText")
                   )}
@@ -1202,11 +1228,16 @@ export function App() {
                         当前句放大 · {formatMs(activeSegment.startMs ?? 0)} –{" "}
                         {formatMs(activeSegment.endMs ?? 0)}
                       </span>
+                      {detailOverride && (
+                        <button type="button" className="el-group-btn" onClick={() => { setDetailOverride(null); }}>
+                          {t("player.zoomReset")}
+                        </button>
+                      )}
                       <span className="truncate text-zinc-300">
-                        {textRevealMode === "blind" && revealedSegId !== activeSegment.id
+                        {blindPass && revealedSegId !== activeSegment.id
                           ? "[盲听中 · 原文已隐藏]"
-                          : activeSegment.text.length > 0
-                            ? activeSegment.text
+                          : displayText(activeSegment).length > 0
+                            ? displayText(activeSegment)
                             : t("player.noText")}
                       </span>
                     </div>
@@ -1214,27 +1245,15 @@ export function App() {
                       mediaHash={workspace.quickHash}
                       sampleRate={workspace.sampleRate}
                       durationMs={workspace.durationMs ?? 0}
-                      viewStartMs={Math.max(0, (activeSegment.startMs ?? 0) - 120)}
-                      viewEndMs={Math.min(
-                        Math.max(1000, workspace.durationMs ?? 1000),
-                        Math.max(
-                          (activeSegment.startMs ?? 0) + 200,
-                          (activeSegment.endMs ?? 0) + 120,
-                        ),
-                      )}
+                      viewStartMs={detail.startMs}
+                      viewEndMs={detail.endMs}
                       segments={waveformSegments}
-                      activeRegion={
-                        playback?.region
-                          ? {
-                              fromMs: playback.region.fromMs ?? 0,
-                              toMs: playback.region.toMs ?? 0,
-                            }
-                          : null
-                      }
+                      activeRegion={region}
+                      onNavigate={navigateDetail}
                       playheadMsRef={playheadMsRef}
                       isPlaying={playback?.isPlaying ?? false}
                       playbackRate={playback?.rate ?? 1}
-                      heightPx={waveformLayout === "zoomOnly" ? Math.max(160, waveHeightPx + 40) : waveHeightPx}
+                      heightPx={detailHeight}
                       waveStyle={waveStyle}
                       showSegmentBounds={showSegmentBounds}
                       onSegmentClick={handleSegmentClick}
@@ -1249,24 +1268,24 @@ export function App() {
             <section className="flex flex-wrap items-center gap-3 rounded-xl border border-zinc-800 bg-zinc-900/70 px-4 py-3 text-sm shadow-sm">
               <button
                 type="button"
-                title="Space"
+                title={t("player.playPause")}
                 onClick={() => {
                   void runRepeatAction("transport.toggle");
                 }}
                 className="el-btn el-btn-play"
               >
-                {playback?.isPlaying ? (
+                {(playback?.isPlaying || playback?.phase === "waitingPause") ? (
                   <Pause className="h-4 w-4 fill-current" strokeWidth={2} />
                 ) : (
                   <Play className="h-4 w-4 fill-current" strokeWidth={2} />
                 )}
-                {playback?.isPlaying ? "暂停" : "播放"}
+                {(playback?.isPlaying || playback?.phase === "waitingPause") ? t("player.pause") : t("player.play")}
               </button>
 
               <div className="el-group">
                 <button
                   type="button"
-                  title="回到全文开头 (Home)"
+                  title={t("player.fileStart")}
                   onClick={() => {
                     const firstStart = workspace.segments[0]?.startMs ?? 0;
                     void commands
@@ -1284,7 +1303,7 @@ export function App() {
                 </button>
                 <button
                   type="button"
-                  title={`${t("player.prevSegment")} ([)`}
+                  title={t("player.prevSegment")}
                   onClick={() => {
                     void runRepeatAction("segment.prev");
                   }}
@@ -1295,7 +1314,7 @@ export function App() {
                 </button>
                 <button
                   type="button"
-                  title={`${t("player.regionStart")} (Esc)`}
+                  title={t("player.regionStart")}
                   onClick={() => {
                     void runRepeatAction("seek.regionStart");
                   }}
@@ -1306,7 +1325,7 @@ export function App() {
                 </button>
                 <button
                   type="button"
-                  title={`${t("player.nextSegment")} (])`}
+                  title={t("player.nextSegment")}
                   onClick={() => {
                     void runRepeatAction("segment.next");
                   }}
@@ -1317,24 +1336,13 @@ export function App() {
                 </button>
               </div>
 
-              <label className="flex items-center gap-2 text-xs text-zinc-300">
-                <span className="text-zinc-400">{t("player.modeLabel")}</span>
-                <select
-                  value={
-                    playback?.repeatMode === "twoKey"
-                      ? "oneKey"
-                      : (playback?.repeatMode ?? "marked")
-                  }
-                  onChange={(e) => {
-                    void commands.setRepeatMode(e.target.value).then(applyPlayback);
-                  }}
-                  className="h-8 px-2.5 text-xs font-medium"
-                >
-                  <option value="marked">{t("player.modes.marked")}</option>
-                  <option value="oneKey">{t("player.modes.oneKey")}</option>
-                  <option value="continuous">{t("player.modes.continuous")}</option>
-                </select>
-              </label>
+              {playback !== null && (
+                <RepeatControls key={workspace.quickHash}
+                  playback={playback}
+                  onChange={applyPlayback}
+                  onError={(err) => { setErrorMsg(formatIpcError(err)); }}
+                />
+              )}
 
               <label className="flex items-center gap-2 rounded-lg border border-zinc-800/80 bg-zinc-950/40 px-2.5 py-1 text-xs text-zinc-300">
                 <Gauge className="h-3.5 w-3.5 text-sky-400" strokeWidth={1.85} />
@@ -1825,8 +1833,8 @@ export function App() {
                           {formatMs(seg.startMs ?? 0)} – {formatMs(seg.endMs ?? 0)}
                         </span>
                         <span className="flex-1">
-                          {(textRevealMode === "blind" && revealedSegId !== seg.id) ||
-                          (textRevealMode === "activeOnly" && !isActive && revealedSegId !== seg.id) ? (
+                          {(blindPass && revealedSegId !== seg.id) ||
+                          (subtitleView === "default" && textRevealMode === "activeOnly" && !isActive && revealedSegId !== seg.id) ? (
                             <span
                               onClick={(e) => {
                                 e.stopPropagation();
@@ -1836,8 +1844,8 @@ export function App() {
                             >
                               ••• 点击揭示原文
                             </span>
-                          ) : seg.text.length > 0 ? (
-                            seg.text.split(/(\s+)/).map((part, pIdx) => {
+                          ) : displayText(seg).length > 0 ? (
+                            displayText(seg).split(/(\s+)/).map((part, pIdx) => {
                               const cleaned = part.replaceAll(/^[^\p{L}\p{N}']+|[^\p{L}\p{N}']+$/gu, "");
                               if (cleaned.length === 0) {
                                 return <span key={`${seg.id}-p-${String(pIdx)}`}>{part}</span>;
@@ -1902,16 +1910,12 @@ export function App() {
           </span>
           {playback !== null && (
             <span className="rounded border border-zinc-800 bg-zinc-900 px-1.5 py-0.5 text-zinc-300">
-              {playback.repeatMode === "marked"
-                ? "标记复读"
-                : playback.repeatMode === "continuous"
-                  ? "连续播放"
-                  : "框选区间"}
+              {t("player.modes." + playback.repeatMode)}
             </span>
           )}
         </div>
         <div className="flex flex-wrap items-center gap-3">
-          <span>Space 播放/暂停 · [ / ] 上下句 · Esc 句首</span>
+          <span>{t("player.keyHint")}</span>
           <button
             type="button"
             onClick={() => {
@@ -1981,7 +1985,7 @@ export function App() {
           <div className="mx-auto flex max-w-4xl flex-1 flex-col items-center justify-center gap-6 px-4 text-center">
             {activeSegment === null ? (
               <p className="text-lg text-zinc-500">{t("player.noText")}</p>
-            ) : textRevealMode === "blind" && revealedSegId !== activeSegment.id ? (
+            ) : blindPass && revealedSegId !== activeSegment.id ? (
               <button
                 type="button"
                 onClick={() => {
@@ -1994,7 +1998,7 @@ export function App() {
             ) : (
               <>
                 <p className="text-2xl font-medium leading-relaxed tracking-tight text-zinc-50 sm:text-4xl">
-                  {activeSegment.text.length > 0
+                  {subtitleView === "translationOnly" ? displayText(activeSegment) : activeSegment.text.length > 0
                     ? activeSegment.text.split(/(\s+)/).map((part, pIdx) => {
                         const cleaned = part.replaceAll(/^[^\p{L}\p{N}']+|[^\p{L}\p{N}']+$/gu, "");
                         if (cleaned.length === 0) {
@@ -2014,7 +2018,7 @@ export function App() {
                       })
                     : t("player.noText")}
                 </p>
-                {activeSegment.translation.length > 0 && (
+                {subtitleView !== "translationOnly" && activeSegment.translation.length > 0 && (
                   <p className="max-w-3xl text-base leading-relaxed text-zinc-400 sm:text-xl">
                     {activeSegment.translation}
                   </p>
@@ -2026,7 +2030,7 @@ export function App() {
           <div className="mx-auto flex flex-wrap items-center justify-center gap-3 rounded-2xl border border-zinc-800 bg-zinc-900/90 px-5 py-3 shadow-2xl">
             <button
               type="button"
-              title="回到开头 (Home)"
+              title={t("player.fileStart")}
               onClick={() => {
                 const firstStart = workspace.segments[0]?.startMs ?? 0;
                 void commands
@@ -2055,12 +2059,12 @@ export function App() {
               }}
               className="el-btn el-btn-play"
             >
-              {playback?.isPlaying ? (
+              {(playback?.isPlaying || playback?.phase === "waitingPause") ? (
                 <Pause className="h-4 w-4 fill-current" strokeWidth={2} />
               ) : (
                 <Play className="h-4 w-4 fill-current" strokeWidth={2} />
               )}
-              {playback?.isPlaying ? "暂停" : "播放"}
+              {(playback?.isPlaying || playback?.phase === "waitingPause") ? t("player.pause") : t("player.play")}
             </button>
             <button
               type="button"
@@ -2117,15 +2121,23 @@ export function App() {
             <div className="grid gap-2 text-xs text-zinc-300">
               <div className="flex justify-between border-b border-zinc-800/60 py-1">
                 <span>播放 / 暂停</span>
-                <kbd className="rounded border border-zinc-700 bg-zinc-950 px-1.5 py-0.5 font-mono">Space</kbd>
+                <kbd className="rounded border border-zinc-700 bg-zinc-950 px-1.5 py-0.5 font-mono">Tab</kbd>
               </div>
               <div className="flex justify-between border-b border-zinc-800/60 py-1">
                 <span>上一句 / 下一句</span>
-                <kbd className="rounded border border-zinc-700 bg-zinc-950 px-1.5 py-0.5 font-mono">[ / ]</kbd>
+                <kbd className="rounded border border-zinc-700 bg-zinc-950 px-1.5 py-0.5 font-mono">PgUp / PgDn</kbd>
               </div>
               <div className="flex justify-between border-b border-zinc-800/60 py-1">
                 <span>回到当前句首重听</span>
-                <kbd className="rounded border border-zinc-700 bg-zinc-950 px-1.5 py-0.5 font-mono">Esc</kbd>
+                <kbd className="rounded border border-zinc-700 bg-zinc-950 px-1.5 py-0.5 font-mono">Home</kbd>
+              </div>
+              <div className="flex justify-between border-b border-zinc-800/60 py-1">
+                <span>{t("player.modeLabel")}</span>
+                <kbd>Alt+F</kbd>
+              </div>
+              <div className="flex justify-between border-b border-zinc-800/60 py-1">
+                <span>{t("player.rangeHint")}</span>
+                <kbd>Esc / &#96;</kbd>
               </div>
               <div className="flex justify-between border-b border-zinc-800/60 py-1">
                 <span>波形图框选区间复读</span>

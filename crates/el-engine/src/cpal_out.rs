@@ -42,7 +42,7 @@ impl CpalOutput {
     ///
     /// # Errors
     ///
-    /// Returns [`EngineError::InvalidPcmCache`] if no default audio output device or
+    /// Returns [`EngineError::AudioOutput`] if no default audio output device or
     /// supported `f32` stream configuration is available.
     pub fn open_default(source: Arc<dyn PcmSource>) -> Result<Self, EngineError> {
         let (cmd_tx, cmd_rx) = RingBuffer::new(128);
@@ -56,8 +56,8 @@ impl CpalOutput {
         let thread = thread::spawn(move || {
             let host = cpal::default_host();
             let Some(device) = host.default_output_device() else {
-                let _ = init_tx.send(Err(EngineError::InvalidPcmCache {
-                    path: std::path::PathBuf::from("cpal:default"),
+                let _ = init_tx.send(Err(EngineError::AudioOutput {
+                    stage: "default",
                     reason: "no default audio output device".to_string(),
                 }));
                 return;
@@ -66,8 +66,8 @@ impl CpalOutput {
             let supported = match device.default_output_config() {
                 Ok(cfg) => cfg,
                 Err(e) => {
-                    let _ = init_tx.send(Err(EngineError::InvalidPcmCache {
-                        path: std::path::PathBuf::from("cpal:config"),
+                    let _ = init_tx.send(Err(EngineError::AudioOutput {
+                        stage: "config",
                         reason: e.to_string(),
                     }));
                     return;
@@ -98,8 +98,8 @@ impl CpalOutput {
                     None,
                 ),
                 other => {
-                    let _ = init_tx.send(Err(EngineError::InvalidPcmCache {
-                        path: std::path::PathBuf::from("cpal:format"),
+                    let _ = init_tx.send(Err(EngineError::AudioOutput {
+                        stage: "format",
                         reason: format!("unsupported sample format: {other:?}"),
                     }));
                     return;
@@ -109,8 +109,8 @@ impl CpalOutput {
             let stream = match stream_res {
                 Ok(s) => s,
                 Err(e) => {
-                    let _ = init_tx.send(Err(EngineError::InvalidPcmCache {
-                        path: std::path::PathBuf::from("cpal:stream"),
+                    let _ = init_tx.send(Err(EngineError::AudioOutput {
+                        stage: "stream",
                         reason: e.to_string(),
                     }));
                     return;
@@ -118,8 +118,8 @@ impl CpalOutput {
             };
 
             if let Err(e) = stream.play() {
-                let _ = init_tx.send(Err(EngineError::InvalidPcmCache {
-                    path: std::path::PathBuf::from("cpal:play"),
+                let _ = init_tx.send(Err(EngineError::AudioOutput {
+                    stage: "play",
                     reason: e.to_string(),
                 }));
                 return;
@@ -131,8 +131,8 @@ impl CpalOutput {
         });
 
         let (device_sample_rate, device_channels) =
-            init_rx.recv().map_err(|_| EngineError::InvalidPcmCache {
-                path: std::path::PathBuf::from("cpal:thread"),
+            init_rx.recv().map_err(|_| EngineError::AudioOutput {
+                stage: "thread",
                 reason: "audio device thread terminated unexpectedly".to_string(),
             })??;
 

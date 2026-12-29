@@ -37,10 +37,8 @@ pub struct RepeatState {
     pub phase: Phase,
     /// Current segment ID (used in `Marked` mode and for `SegmentsChanged`).
     pub current_segment: Option<SegmentId>,
-    /// Active region (used in `OneKey` / `TwoKey` modes).
+    /// Active region (used in `Range` mode).
     pub region: Option<Region>,
-    /// Pending A-point in `TwoKey` mode before B-point is set.
-    pub two_key_pending_a: Option<Ms>,
     /// Zero-based pass index within `plan.passes`.
     pub pass_index: usize,
     /// Zero-based loop index within `loops`.
@@ -62,7 +60,6 @@ impl Default for RepeatState {
             phase: Phase::Idle,
             current_segment: None,
             region: None,
-            two_key_pending_a: None,
             pass_index: 0,
             loop_index: 0,
             pos: Ms(0),
@@ -115,6 +112,8 @@ pub enum RepeatEvent {
         /// Optional segment index containing `at`.
         segment_index: Option<usize>,
     },
+    /// Release a temporary A-B selection and disarm its old transport range.
+    ClearRegion,
     /// Mouse drag selection on waveform.
     DragSelect {
         /// Drag start timestamp.
@@ -174,6 +173,12 @@ pub fn step(
                 &mut cmds,
             );
         }
+        RepeatEvent::ClearRegion => {
+            next.region = None;
+            next.phase = Phase::Idle;
+            reset_counters(&mut next);
+            cmds.push(EngineCmd::Pause);
+        }
         RepeatEvent::DragSelect { from, to } => {
             let dur = ctx.segments.media_duration();
             let a = clamp_pos(Ms(from.0.min(to.0)), dur);
@@ -188,8 +193,15 @@ pub fn step(
             if next.mode != mode {
                 next.mode = mode;
                 next.region = None;
-                next.two_key_pending_a = None;
                 reset_counters(&mut next);
+                anchor_at_position(&mut next, ctx);
+                // PLY-046: replace the engine target as well as the visible mode.
+                if matches!(next.phase, Phase::Playing | Phase::WaitingPause) {
+                    play_current_target(&mut next, ctx, &mut cmds);
+                } else {
+                    // The old paused transport range must never be resumed.
+                    next.phase = Phase::Idle;
+                }
             }
         }
         RepeatEvent::SetPlan(plan) => {
@@ -199,9 +211,15 @@ pub fn step(
                 plan
             };
             reset_counters(&mut next);
+            if matches!(next.phase, Phase::Playing | Phase::WaitingPause) {
+                play_current_target(&mut next, ctx, &mut cmds);
+            } else {
+                next.phase = Phase::Idle;
+            }
         }
         RepeatEvent::SetLoops(loops) => {
             next.loops = loops;
+            next.loop_index = 0;
         }
         RepeatEvent::SegmentsChanged => {
             reanchor_segment(&mut next, ctx);
@@ -227,13 +245,18 @@ fn alloc_token(state: &mut RepeatState) -> u64 {
     tok
 }
 
+impl RepeatState {
+    /// Overrides for bounded playback only (PLY-042).
+    pub fn active_pass(&self) -> Option<&Pass> {
+        if self.mode != RepeatMode::Marked && self.region.is_none() {
+            return None;
+        }
+        self.plan.passes.get(self.pass_index)
+    }
+}
+
 fn current_pass(state: &RepeatState) -> Pass {
-    state
-        .plan
-        .passes
-        .get(state.pass_index)
-        .cloned()
-        .unwrap_or_default()
+    state.active_pass().cloned().unwrap_or_default()
 }
 
 fn resolve_rate_volume(pass: &Pass, ctx: &RepeatCtx<'_>) -> (f32, f32) {
@@ -259,7 +282,7 @@ fn active_bounds(state: &RepeatState, ctx: &RepeatCtx<'_>) -> Option<(Ms, Ms)> {
             let to = clamp_pos(seg.end, dur);
             (from < to).then_some((from, to))
         }
-        RepeatMode::OneKey | RepeatMode::TwoKey => state
+        RepeatMode::Range => state
             .region
             .map(|r| (clamp_pos(r.from, dur), clamp_pos(r.to, dur)))
             .filter(|(a, b)| a < b),
@@ -281,6 +304,9 @@ fn play_current_target(state: &mut RepeatState, ctx: &RepeatCtx<'_>, cmds: &mut 
         let token = alloc_token(state);
         state.phase = Phase::Playing;
         state.pos = from;
+        if state.mode == RepeatMode::Range {
+            anchor_at_position(state, ctx);
+        }
         cmds.push(EngineCmd::PlayRange {
             from,
             to: Some(to),
@@ -333,8 +359,8 @@ fn advance_after_pause(state: &mut RepeatState, ctx: &RepeatCtx<'_>, cmds: &mut 
 
     if state.pass_index >= pass_count {
         state.pass_index = 0;
+        state.loop_index = state.loop_index.saturating_add(1);
         if let Loops::Count(max_loops) = state.loops {
-            state.loop_index = state.loop_index.saturating_add(1);
             if state.loop_index >= max_loops {
                 finished_all_loops = true;
             }
@@ -357,22 +383,13 @@ fn advance_after_pause(state: &mut RepeatState, ctx: &RepeatCtx<'_>, cmds: &mut 
                 cmds.push(EngineCmd::Stop);
             }
         }
-        RepeatMode::OneKey => {
+        RepeatMode::Range => {
             // PLY §2.2: after region loops finish, clear region and continue playback from region.to.
             let resume_from = state.region.map_or(state.pos, |r| r.to);
             state.region = None;
             reset_counters(state);
             state.pos = clamp_pos(resume_from, ctx.segments.media_duration());
             play_current_target(state, ctx, cmds);
-        }
-        RepeatMode::TwoKey => {
-            // PLY §2.3: pause at region end.
-            let end_pos = state.region.map_or(state.pos, |r| r.to);
-            reset_counters(state);
-            state.phase = Phase::Idle;
-            state.pos = clamp_pos(end_pos, ctx.segments.media_duration());
-            cmds.push(EngineCmd::Seek { to: state.pos });
-            cmds.push(EngineCmd::Pause);
         }
         RepeatMode::Continuous => {
             state.phase = Phase::Idle;
@@ -387,6 +404,14 @@ fn handle_action(
     ctx: &RepeatCtx<'_>,
     cmds: &mut Vec<EngineCmd>,
 ) {
+    if state.mode != RepeatMode::Marked
+        && matches!(
+            action,
+            Action::SegmentPrev | Action::SegmentNext | Action::SeekRegionStart
+        )
+    {
+        anchor_at_position(state, ctx);
+    }
     match action {
         Action::TransportToggle => match state.phase {
             Phase::Playing => {
@@ -406,6 +431,7 @@ fn handle_action(
                 advance_after_pause(state, ctx, cmds);
             }
             Phase::Idle => {
+                reset_counters(state);
                 play_current_target(state, ctx, cmds);
             }
         },
@@ -424,13 +450,11 @@ fn handle_action(
         Action::SegmentNext => jump_next_segment(state, ctx, cmds),
         Action::RepeatKey1 => match state.mode {
             RepeatMode::Marked | RepeatMode::Continuous => jump_prev_segment(state, ctx, cmds),
-            RepeatMode::OneKey => one_key_left(state, ctx, cmds),
-            RepeatMode::TwoKey => two_key_press(state, false, ctx, cmds),
+            RepeatMode::Range => range_left(state, ctx, cmds),
         },
         Action::RepeatKey2 => match state.mode {
             RepeatMode::Marked | RepeatMode::Continuous => jump_next_segment(state, ctx, cmds),
-            RepeatMode::OneKey => one_key_right(state, ctx, cmds),
-            RepeatMode::TwoKey => two_key_press(state, true, ctx, cmds),
+            RepeatMode::Range => range_right(state, ctx, cmds),
         },
     }
 }
@@ -469,7 +493,7 @@ fn jump_next_segment(state: &mut RepeatState, ctx: &RepeatCtx<'_>, cmds: &mut Ve
     }
 }
 
-fn one_key_left(state: &mut RepeatState, ctx: &RepeatCtx<'_>, cmds: &mut Vec<EngineCmd>) {
+fn range_left(state: &mut RepeatState, ctx: &RepeatCtx<'_>, cmds: &mut Vec<EngineCmd>) {
     let dur = ctx.segments.media_duration();
     let segs = ctx.segments.as_slice();
     if let Some(region) = state.region {
@@ -518,7 +542,8 @@ fn one_key_left(state: &mut RepeatState, ctx: &RepeatCtx<'_>, cmds: &mut Vec<Eng
     }
 }
 
-fn one_key_right(state: &mut RepeatState, ctx: &RepeatCtx<'_>, cmds: &mut Vec<EngineCmd>) {
+// TODO(Q-007): PLY §2.2 takes precedence over legacy three-press examples.
+fn range_right(state: &mut RepeatState, ctx: &RepeatCtx<'_>, cmds: &mut Vec<EngineCmd>) {
     let dur = ctx.segments.media_duration();
     let segs = ctx.segments.as_slice();
     if let Some(region) = state.region {
@@ -547,45 +572,13 @@ fn one_key_right(state: &mut RepeatState, ctx: &RepeatCtx<'_>, cmds: &mut Vec<En
     }
 }
 
-fn two_key_press(
-    state: &mut RepeatState,
-    is_key2: bool,
-    ctx: &RepeatCtx<'_>,
-    cmds: &mut Vec<EngineCmd>,
-) {
-    let dur = ctx.segments.media_duration();
-    let pos = clamp_pos(state.pos, dur);
-
-    if state.region.is_some() {
-        if is_key2 {
-            state.region = None;
-            state.two_key_pending_a = None;
-            reset_counters(state);
-            play_current_target(state, ctx, cmds);
-        } else if pos < dur {
-            state.region = Some(Region { from: pos, to: dur });
-            state.two_key_pending_a = None;
-            reset_counters(state);
-            play_current_target(state, ctx, cmds);
-        }
-        return;
-    }
-
-    match state.two_key_pending_a {
-        None => {
-            state.two_key_pending_a = Some(pos);
-        }
-        Some(a) => {
-            let from = Ms(a.0.min(pos.0));
-            let to = Ms(a.0.max(pos.0));
-            state.two_key_pending_a = None;
-            if from < to {
-                state.region = Some(Region { from, to });
-                reset_counters(state);
-                play_current_target(state, ctx, cmds);
-            }
-        }
-    }
+fn anchor_at_position(state: &mut RepeatState, ctx: &RepeatCtx<'_>) {
+    let segs = ctx.segments.as_slice();
+    state.current_segment = segs
+        .iter()
+        .rfind(|s| s.selected && s.start <= state.pos)
+        .or_else(|| first_selected_segment(ctx))
+        .map(|s| s.id);
 }
 
 fn handle_click(
@@ -600,8 +593,25 @@ fn handle_click(
     let dur = ctx.segments.media_duration();
     let at = clamp_pos(at, dur);
 
+    if state.mode == RepeatMode::Range && button == Button::Right {
+        // AT-PLY-009: the right side pauses without moving the playhead.
+        if at < state.pos {
+            state.region = Some(Region {
+                from: at,
+                to: state.pos,
+            });
+            reset_counters(state);
+            play_current_target(state, ctx, cmds);
+        } else if matches!(state.phase, Phase::Playing | Phase::WaitingPause) {
+            handle_action(state, Action::TransportToggle, ctx, cmds);
+        }
+        return;
+    }
+
     if state.mode != RepeatMode::Marked {
+        state.region = None;
         state.pos = at;
+        anchor_at_position(state, ctx);
         reset_counters(state);
         play_current_target(state, ctx, cmds);
         return;

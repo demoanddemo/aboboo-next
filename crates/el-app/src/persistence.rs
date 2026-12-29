@@ -323,12 +323,7 @@ fn load_playback_resume(
         return Ok(None);
     };
 
-    let repeat_mode = match mode_str.as_str() {
-        "oneKey" => RepeatMode::OneKey,
-        "twoKey" => RepeatMode::TwoKey,
-        "continuous" => RepeatMode::Continuous,
-        _ => RepeatMode::Marked,
-    };
+    let repeat_mode = RepeatMode::from_name(&mode_str);
     let segment_id = seg_id
         .and_then(|s| Ulid::from_string(&s).ok())
         .map(SegmentId);
@@ -347,15 +342,11 @@ pub fn save_playback_state(
     storage: &Storage,
     workspace_id: &str,
     state: &RepeatState,
+    saved_mode: Option<RepeatMode>,
     rate: f32,
     volume: f32,
 ) -> Result<(), AppServiceError> {
-    let mode_str = match state.mode {
-        RepeatMode::Marked => "marked",
-        RepeatMode::OneKey => "oneKey",
-        RepeatMode::TwoKey => "twoKey",
-        RepeatMode::Continuous => "continuous",
-    };
+    let mode_str = saved_mode.unwrap_or(state.mode).as_str();
     let seg_str = state.current_segment.map(|id| id.0.to_string());
     storage.conn().execute(
         "INSERT INTO playback_state (workspace_id, pos_ms, segment_id, repeat_mode, rate, volume)

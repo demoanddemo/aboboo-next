@@ -46,6 +46,7 @@ export interface WaveformProps {
   heightPx?: number;
   waveStyle?: WaveformStyle;
   showSegmentBounds?: boolean;
+  onNavigate?: (factor: number, anchor: number, pan: number) => void;
   onSegmentClick?: (event: SegmentClickEvent) => void;
   onSplitRequest?: (atMs: number) => void;
   onBoundaryDrag?: (event: BoundaryDragEvent) => void;

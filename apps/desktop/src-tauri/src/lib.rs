@@ -2,6 +2,7 @@
 
 #![allow(clippy::needless_pass_by_value)]
 
+mod repeat_plans;
 use el_app::m3::{
     add_playlist_item, list_bookmarks, list_playlist_items, toggle_bookmark as m3_toggle_bookmark,
     PlaylistKind,
@@ -19,6 +20,7 @@ use el_dictation::{
 use el_dsp::SegmentationParams;
 use el_model::Ms;
 use el_repeat::{Action, Button, Phase, RepeatMode};
+use repeat_plans::{RepeatPlanDto, SubtitleView};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use std::path::Path;
@@ -80,6 +82,8 @@ pub struct SegmentViewDto {
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkspaceViewDto {
+    /// Diagnostic for an unavailable audio output device.
+    pub output_error: Option<String>,
     /// Quick hash for `el://peaks/<quickHash>/<level>`.
     pub quick_hash: String,
     /// Media title.
@@ -90,7 +94,7 @@ pub struct WorkspaceViewDto {
     pub duration_ms: f64,
     /// Loaded segments.
     pub segments: Vec<SegmentViewDto>,
-    /// Active repeat mode (`"marked" | "oneKey" | "twoKey" | "continuous"`).
+    /// Active repeat mode (`"marked" | "range" | "continuous"`).
     pub repeat_mode: String,
     /// Currently selected segment ID.
     pub current_segment_id: Option<String>,
@@ -126,6 +130,16 @@ pub struct PlaybackViewDto {
     pub current_segment_id: Option<String>,
     /// Active A-B region.
     pub region: Option<RegionDto>,
+    /// Active repeat preset.
+    pub plan_id: String,
+    /// Passes per plan.
+    pub pass_count: u32,
+    /// Rounds, absent for infinite repetition.
+    pub loop_count: Option<u16>,
+    /// Subtitle override for the current pass.
+    pub text_view: SubtitleView,
+    /// Remaining post-pass delay in milliseconds.
+    pub wait_ms: u32,
     /// Zero-based pass index.
     pub pass_index: u32,
     /// Zero-based loop index.
@@ -393,6 +407,12 @@ fn dispatch_repeat_action(
     state: State<'_, ManagedApp>,
     action: String,
 ) -> Result<PlaybackViewDto, AppError> {
+    if action == "repeat.cycleMode" {
+        return lock_app(&state)?
+            .cycle_repeat_mode()
+            .map(playback_to_dto)
+            .map_err(AppError::from);
+    }
     let parsed = match action.as_str() {
         "repeat.key1" => Action::RepeatKey1,
         "repeat.key2" => Action::RepeatKey2,
@@ -450,16 +470,51 @@ fn set_playback_volume(state: State<'_, ManagedApp>, volume: f32) -> Result<f32,
 }
 
 #[tauri::command]
+fn list_repeat_plans(state: State<'_, ManagedApp>) -> Result<Vec<RepeatPlanDto>, AppError> {
+    Ok(el_app::m3::list_repeat_plans(lock_app(&state)?.storage())?
+        .into_iter()
+        .map(RepeatPlanDto::from)
+        .collect())
+}
+
+#[tauri::command]
+fn save_repeat_plan(
+    state: State<'_, ManagedApp>,
+    plan: RepeatPlanDto,
+) -> Result<PlaybackViewDto, AppError> {
+    Ok(playback_to_dto(
+        lock_app(&state)?.save_repeat_plan(&plan.into())?,
+    ))
+}
+
+#[tauri::command]
+fn delete_repeat_plan(
+    state: State<'_, ManagedApp>,
+    id: String,
+) -> Result<PlaybackViewDto, AppError> {
+    Ok(playback_to_dto(lock_app(&state)?.delete_repeat_plan(&id)?))
+}
+
+#[tauri::command]
+fn set_repeat_plan(state: State<'_, ManagedApp>, id: String) -> Result<PlaybackViewDto, AppError> {
+    Ok(playback_to_dto(lock_app(&state)?.set_repeat_plan(&id)?))
+}
+
+#[tauri::command]
+fn set_repeat_loops(
+    state: State<'_, ManagedApp>,
+    count: Option<u16>,
+) -> Result<PlaybackViewDto, AppError> {
+    let loops = count.map_or(el_repeat::Loops::Forever, el_repeat::Loops::Count);
+    Ok(playback_to_dto(lock_app(&state)?.set_loops(loops)?))
+}
+
+#[tauri::command]
 fn set_repeat_mode(
     state: State<'_, ManagedApp>,
     mode: String,
 ) -> Result<PlaybackViewDto, AppError> {
-    let parsed = match mode.as_str() {
-        "oneKey" => RepeatMode::OneKey,
-        "twoKey" => RepeatMode::TwoKey,
-        "continuous" => RepeatMode::Continuous,
-        _ => RepeatMode::Marked,
-    };
+    let parsed = RepeatMode::from_name(&mode);
     let mut svc = lock_app(&state)?;
     let snap = svc.set_repeat_mode(parsed)?;
     Ok(playback_to_dto(snap))
@@ -1309,13 +1364,7 @@ fn get_study_stats(
 }
 
 fn mode_to_str(mode: RepeatMode) -> String {
-    match mode {
-        RepeatMode::Marked => "marked",
-        RepeatMode::OneKey => "oneKey",
-        RepeatMode::TwoKey => "twoKey",
-        RepeatMode::Continuous => "continuous",
-    }
-    .to_string()
+    mode.as_str().to_string()
 }
 
 fn phase_to_str(phase: Phase) -> String {
@@ -1344,6 +1393,7 @@ fn seg_dto_to_view(s: SegmentDto) -> SegmentViewDto {
 #[allow(clippy::cast_precision_loss)]
 fn workspace_to_dto(ws: WorkspaceSnapshot) -> WorkspaceViewDto {
     WorkspaceViewDto {
+        output_error: ws.output_error,
         quick_hash: ws.quick_hash,
         title: ws.title,
         sample_rate: ws.sample_rate,
@@ -1368,6 +1418,11 @@ fn playback_to_dto(snap: PlaybackSnapshot) -> PlaybackViewDto {
             from_ms: r.from.0 as f64,
             to_ms: r.to.0 as f64,
         }),
+        plan_id: snap.plan_id,
+        pass_count: u32::try_from(snap.pass_count).unwrap_or(u32::MAX),
+        loop_count: snap.loop_count,
+        text_view: snap.text_view.into(),
+        wait_ms: snap.wait_ms,
         pass_index: u32::try_from(snap.pass_index).unwrap_or(u32::MAX),
         loop_index: snap.loop_index,
         rate: snap.rate,
@@ -1407,6 +1462,11 @@ fn build_specta() -> Builder<tauri::Wry> {
         set_playback_rate,
         set_playback_volume,
         set_repeat_mode,
+        list_repeat_plans,
+        save_repeat_plan,
+        delete_repeat_plan,
+        set_repeat_plan,
+        set_repeat_loops,
         poll_playback,
         split_segment_at,
         merge_next_segment,

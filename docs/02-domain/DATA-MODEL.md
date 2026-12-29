@@ -124,6 +124,8 @@ course.ecw
 | `playlist_item` | id, kind(courseware/media/folder), path, parent_id, sort_key | 播放列表 |
 | `setting` | key PRIMARY KEY, value_json | 设置（schema 见 `el-storage::settings`） |
 
+实现备注（T-302a，PLY-009/044）：沿用 setting 表中的 JSON 键 `repeat.<workspace_id>.plan`（方案 ID）与 `repeat.<workspace_id>.loops`（Loops 枚举）。无历史设置时默认单遍精听、1 轮。选中的方案已删除时回退到单遍精听，保留工作区轮数。临时 A-B 不写入临时模式和无限轮数。与旧版共用原表，无需数据库结构迁移。
+
 设置项必须在 Rust 中以带默认值的结构体定义（`#[serde(default)]`），读取时缺失字段自动补默认值。
 
 ## 5. 词典数据库 `dict.db`（只读，构建产物）

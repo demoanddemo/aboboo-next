@@ -9,6 +9,13 @@ import {
 } from "./index.js";
 
 describe("@echoloop/keymap", () => {
+  it("cycles modes with Alt+F and keeps Esc pointing left (ADR-0001)", () => {
+    const event = { code: "KeyF", ctrlKey: false, metaKey: false, altKey: true, shiftKey: false };
+    const bindings = getDefaultBindings();
+    expect(resolveKeyEvent(event, ["listen"], bindings, true)?.id).toBe("repeat.cycleMode");
+    expect(resolveKeyEvent({ ...event, code: "Escape", altKey: false }, ["listen"], bindings, false)?.id).toBe("repeat.key1");
+  });
+
   it("binds by physical KeyboardEvent.code for Backquote (KEY-001)", () => {
     const bindings = getDefaultBindings();
     const hit = resolveKeyEvent(

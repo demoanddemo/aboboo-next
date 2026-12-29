@@ -1,7 +1,7 @@
 //! M3 persistence and domain operations: repeat plans (`T-302`), bookmarks (`T-303`), and playlist (`T-305`).
 
 use el_model::Ms;
-use el_repeat::{Pass, RepeatPlan};
+use el_repeat::{Pass, PassValue, PostPause, RepeatPlan};
 use el_storage::Storage;
 use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
@@ -135,17 +135,26 @@ pub fn list_bookmarks(
     Ok(out)
 }
 
+fn valid_pass(pass: &Pass) -> bool {
+    let rate = matches!(pass.rate, PassValue::Default)
+        || matches!(pass.rate, PassValue::Fixed(v) if (0.3..=3.0).contains(&v));
+    let volume = matches!(pass.volume, PassValue::Default)
+        || matches!(pass.volume, PassValue::Fixed(v) if (0.0..=2.0).contains(&v));
+    rate && volume
+        && match pass.post_pause {
+            PostPause::Fixed(Ms(ms)) => u32::try_from(ms).is_ok(),
+            PostPause::SegmentRatio(k) => (0.1..=5.0).contains(&k),
+            PostPause::Default | PostPause::Custom => true,
+        }
+}
+
 /// Lists all built-in + custom repeat plans (`PLY-043`, `PLY-044`).
 ///
 /// # Errors
 ///
 /// Returns [`AppServiceError`] if the SQLite query fails.
 pub fn list_repeat_plans(storage: &Storage) -> Result<Vec<RepeatPlan>, AppServiceError> {
-    let mut plans = vec![
-        RepeatPlan::simple(),
-        RepeatPlan::listening_practice(),
-        RepeatPlan::oral_practice(),
-    ];
+    let mut plans = RepeatPlan::builtins();
 
     let mut stmt = storage.conn().prepare(
         "SELECT id, name, passes_json FROM repeat_plan WHERE builtin = 0 ORDER BY name ASC",
@@ -160,7 +169,7 @@ pub fn list_repeat_plans(storage: &Storage) -> Result<Vec<RepeatPlan>, AppServic
     for row in rows {
         let (id, name, passes_json) = row?;
         if let Ok(passes) = serde_json::from_str::<Vec<Pass>>(&passes_json) {
-            if !passes.is_empty() {
+            if !passes.is_empty() && passes.iter().all(valid_pass) && !id.starts_with("builtin-") {
                 plans.push(RepeatPlan {
                     id,
                     name,
@@ -182,25 +191,35 @@ pub fn save_custom_plan(
     storage: &Storage,
     plan: &RepeatPlan,
 ) -> Result<RepeatPlan, AppServiceError> {
-    let id = if plan.id.is_empty() || plan.builtin {
-        Ulid::new().to_string()
+    let name = plan.name.trim();
+    if name.is_empty()
+        || plan.builtin
+        || plan.id.starts_with("builtin-")
+        || plan.passes.is_empty()
+        || !plan.passes.iter().all(valid_pass)
+    {
+        return Err(
+            std::io::Error::new(std::io::ErrorKind::InvalidInput, "invalid custom plan").into(),
+        );
+    }
+    let passes_json = serde_json::to_string(&plan.passes).map_err(std::io::Error::other)?;
+    let id = if plan.id.is_empty() {
+        let id = Ulid::new().to_string();
+        storage.conn().execute("INSERT INTO repeat_plan (id, name, builtin, passes_json, loops) VALUES (?1, ?2, 0, ?3, 1)", params![id,name,passes_json])?;
+        id
     } else {
+        if storage.conn().execute(
+            "UPDATE repeat_plan SET name=?2, passes_json=?3 WHERE id=?1 AND builtin=0",
+            params![plan.id, name, passes_json],
+        )? == 0
+        {
+            return Err(std::io::Error::other("unknown custom plan").into());
+        }
         plan.id.clone()
     };
-    let passes_json = serde_json::to_string(&plan.passes)
-        .map_err(|e| AppServiceError::Io(std::io::Error::other(e)))?;
-
-    storage.conn().execute(
-        "INSERT INTO repeat_plan (id, name, builtin, passes_json, loops)
-         VALUES (?1, ?2, 0, ?3, 1)
-         ON CONFLICT(id) DO UPDATE SET name = excluded.name, passes_json = excluded.passes_json
-         WHERE builtin = 0",
-        params![id, plan.name, passes_json],
-    )?;
-
     Ok(RepeatPlan {
         id,
-        name: plan.name.clone(),
+        name: name.to_owned(),
         builtin: false,
         passes: plan.passes.clone(),
     })
@@ -212,6 +231,9 @@ pub fn save_custom_plan(
 ///
 /// Returns [`AppServiceError`] if the SQLite delete fails.
 pub fn delete_custom_plan(storage: &Storage, plan_id: &str) -> Result<bool, AppServiceError> {
+    if plan_id.starts_with("builtin-") {
+        return Ok(false);
+    }
     let affected = storage.conn().execute(
         "DELETE FROM repeat_plan WHERE id = ?1 AND builtin = 0",
         [plan_id],

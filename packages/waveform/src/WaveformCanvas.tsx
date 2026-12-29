@@ -1,6 +1,8 @@
 import type { PointerEvent } from "react";
 import { useEffect, useRef, useState } from "react";
 import { choosePeakLevel, fetchPeakLevel, msToX, PEAK_BIN_FRAMES, xToMs } from "./peaks.js";
+import { useNavigation } from "./useNavigation.js";
+import { boundaryTime, rulerStep, timestamp } from "./viewport.js";
 import type { WaveformProps } from "./types.js";
 
 const BOUNDARY_HIT_PX = 6;
@@ -27,6 +29,9 @@ export function WaveformCanvas(props: WaveformProps) {
   } = props;
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const cursor = useRef<HTMLDivElement>(null);
+  const hover = useRef<HTMLDivElement>(null);
+  const dirty = useRef(true);
   const [peaks, setPeaks] = useState<Int16Array | null>(null);
   const [widthPx, setWidthPx] = useState<number>(800);
 
@@ -34,6 +39,7 @@ export function WaveformCanvas(props: WaveformProps) {
 
   useEffect(() => {
     let cancelled = false;
+    setPeaks(null);
     fetchPeakLevel(mediaHash, level)
       .then((data) => {
         if (!cancelled) setPeaks(data);
@@ -55,6 +61,10 @@ export function WaveformCanvas(props: WaveformProps) {
       if (rect.width > 0) setWidthPx(rect.width);
     };
     updateSize();
+    const observer = new ResizeObserver(updateSize);
+    observer.observe(canvas);
+    dirty.current = true;
+    if (hover.current) hover.current.hidden = true;
 
     let rafId = 0;
     let lastObservedTick = playheadMsRef.current;
@@ -62,7 +72,9 @@ export function WaveformCanvas(props: WaveformProps) {
     const highlightedSeg = segments.find((s) => s.highlighted === true) ?? null;
 
     const draw = (now: number): void => {
+      rafId = requestAnimationFrame(draw);
       const latestTick = playheadMsRef.current;
+      if (!isPlaying && !dirty.current && latestTick === lastObservedTick) return;
       if (latestTick !== lastObservedTick) {
         lastObservedTick = latestTick;
         lastTickTime = now;
@@ -93,6 +105,14 @@ export function WaveformCanvas(props: WaveformProps) {
         interpolatedMs = Math.max(0, Math.min(durationMs, interpolatedMs));
       }
 
+      const px = msToX(interpolatedMs, viewStartMs, viewEndMs, widthPx);
+      if (cursor.current) {
+        cursor.current.hidden = px < 0 || px > widthPx;
+        cursor.current.style.transform = `translateX(${String(px - 1)}px)`;
+      }
+      // Only the DOM playhead moves during playback. Repaint on edits or view changes.
+      if (!dirty.current) return;
+      dirty.current = false;
       const ctx = canvas.getContext("2d");
       if (ctx !== null) {
         const dpr = window.devicePixelRatio || 1;
@@ -143,7 +163,7 @@ export function WaveformCanvas(props: WaveformProps) {
             ctx.strokeStyle = "rgba(148, 163, 184, 0.14)";
             ctx.lineWidth = 1;
             const step = 10;
-            for (let hx = x1 - cssH; hx < x2 + cssH; hx += step) {
+            for (let hx = Math.max(x1, 0) - cssH; hx < Math.min(cssW, x2); hx += step) {
               ctx.beginPath();
               ctx.moveTo(hx, cssH);
               ctx.lineTo(hx + cssH, 0);
@@ -285,19 +305,15 @@ export function WaveformCanvas(props: WaveformProps) {
 
         // Subtle time ruler ticks
         const spanMs = Math.max(1, viewEndMs - viewStartMs);
-        const rawStep = spanMs / 8;
-        const niceSteps = [500, 1000, 2000, 5000, 10000, 30000, 60000, 120000];
-        const tickMs = niceSteps.find((s) => s >= rawStep) ?? 120000;
+        const tickMs = rulerStep(spanMs, cssW);
         const firstTick = Math.ceil(viewStartMs / tickMs) * tickMs;
         ctx.fillStyle = "rgba(148, 163, 184, 0.55)";
         ctx.font = "10px monospace";
         for (let t = firstTick; t <= viewEndMs; t += tickMs) {
           const tx = msToX(t, viewStartMs, viewEndMs, cssW);
           ctx.fillRect(tx, 0, 1, 5);
-          const totalSec = Math.floor(t / 1000);
-          const m = Math.floor(totalSec / 60);
-          const s = totalSec % 60;
-          ctx.fillText(`${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`, tx + 3, 11);
+          const label = timestamp(t, tickMs < 1000);
+          if (tx + ctx.measureText(label).width + 3 <= cssW) ctx.fillText(label, tx + 3, 11);
         }
 
         // Live drag boundary preview
@@ -314,25 +330,13 @@ export function WaveformCanvas(props: WaveformProps) {
           ctx.setLineDash([]);
         }
 
-        // Playhead
-        const px = msToX(interpolatedMs, viewStartMs, viewEndMs, cssW);
-        if (px >= 0 && px <= cssW) {
-          ctx.strokeStyle = "#f43f5e";
-          ctx.lineWidth = 2;
-          ctx.beginPath();
-          ctx.moveTo(px, 0);
-          ctx.lineTo(px, cssH);
-          ctx.stroke();
-        }
-
         ctx.restore();
       }
-
-      rafId = requestAnimationFrame(draw);
     };
 
     rafId = requestAnimationFrame(draw);
     return () => {
+      observer.disconnect();
       cancelAnimationFrame(rafId);
     };
   }, [
@@ -349,16 +353,20 @@ export function WaveformCanvas(props: WaveformProps) {
     viewEndMs,
     viewStartMs,
     waveStyle,
+    widthPx,
+    heightPx,
   ]);
 
   const dragRef = useRef<
-    | { kind: "boundary"; segmentId: string; edge: "start" | "end" }
+    | { kind: "boundary"; index: number; segmentId: string; edge: "start" | "end" }
     | { kind: "regionEdge"; anchorMs: number }
     | { kind: "region"; originMs: number; originX: number }
     | null
   >(null);
   const dragPreviewRef = useRef<{ fromMs: number; toMs: number } | null>(null);
   const boundaryPreviewRef = useRef<number | null>(null);
+
+  useNavigation(canvasRef, dragRef, props.onNavigate);
 
   const clientXToMs = (clientX: number): { ms: number; x: number; width: number } => {
     const canvas = canvasRef.current;
@@ -374,7 +382,7 @@ export function WaveformCanvas(props: WaveformProps) {
 
   const handlePointerDown = (e: PointerEvent<HTMLCanvasElement>): void => {
     const { ms, x, width } = clientXToMs(e.clientX);
-    if (e.shiftKey && onSplitRequest !== undefined) {
+    if (e.shiftKey && e.button === 0 && onSplitRequest !== undefined) {
       onSplitRequest(ms);
       return;
     }
@@ -392,17 +400,17 @@ export function WaveformCanvas(props: WaveformProps) {
         return;
       }
     }
-    if (e.button === 0 && onBoundaryDrag !== undefined) {
-      for (const seg of segments) {
+    if (e.button === 0 && showSegmentBounds && onBoundaryDrag !== undefined) {
+      for (const [index, seg] of segments.entries()) {
         const sx = msToX(seg.startMs, viewStartMs, viewEndMs, width);
         if (Math.abs(x - sx) <= BOUNDARY_HIT_PX) {
-          dragRef.current = { kind: "boundary", segmentId: seg.id, edge: "start" };
+          dragRef.current = { kind: "boundary", index, segmentId: seg.id, edge: "start" };
           e.currentTarget.setPointerCapture(e.pointerId);
           return;
         }
         const ex = msToX(seg.endMs, viewStartMs, viewEndMs, width);
         if (Math.abs(x - ex) <= BOUNDARY_HIT_PX) {
-          dragRef.current = { kind: "boundary", segmentId: seg.id, edge: "end" };
+          dragRef.current = { kind: "boundary", index, segmentId: seg.id, edge: "end" };
           e.currentTarget.setPointerCapture(e.pointerId);
           return;
         }
@@ -415,20 +423,34 @@ export function WaveformCanvas(props: WaveformProps) {
     }
   };
 
+  const pointerTime = (clientX: number) => {
+    const point = clientXToMs(clientX);
+    const drag = dragRef.current;
+    if (drag?.kind === "boundary") {
+      point.ms = boundaryTime(segments, drag.index, drag.edge, point.ms,
+        (viewEndMs - viewStartMs) / point.width, durationMs);
+    }
+    return point;
+  };
+
   const handlePointerMove = (e: PointerEvent<HTMLCanvasElement>): void => {
     const drag = dragRef.current;
+    const { ms, x, width } = pointerTime(e.clientX);
+    if (hover.current) {
+      hover.current.hidden = false;
+      hover.current.textContent = timestamp(ms);
+      hover.current.style.left = String(Math.max(0, Math.min(width - 90, x + 8))) + "px";
+    }
+    if (drag) dirty.current = true;
     if (drag?.kind === "boundary" && onBoundaryDrag !== undefined) {
-      const { ms } = clientXToMs(e.clientX);
       boundaryPreviewRef.current = ms;
       onBoundaryDrag({ segmentId: drag.segmentId, edge: drag.edge, toMs: ms, phase: "move" });
     } else if (drag?.kind === "regionEdge") {
-      const { ms } = clientXToMs(e.clientX);
       dragPreviewRef.current = {
         fromMs: Math.min(drag.anchorMs, ms),
         toMs: Math.max(drag.anchorMs, ms),
       };
     } else if (drag?.kind === "region") {
-      const { ms, x } = clientXToMs(e.clientX);
       if (Math.abs(x - drag.originX) >= 6 && Math.abs(ms - drag.originMs) >= 30) {
         dragPreviewRef.current = {
           fromMs: Math.min(drag.originMs, ms),
@@ -438,7 +460,6 @@ export function WaveformCanvas(props: WaveformProps) {
         dragPreviewRef.current = null;
       }
     } else if (canvasRef.current !== null) {
-      const { x, width } = clientXToMs(e.clientX);
       const nearRegionEdge =
         activeRegion !== null &&
         onRegionDrag !== undefined &&
@@ -446,7 +467,7 @@ export function WaveformCanvas(props: WaveformProps) {
           BOUNDARY_HIT_PX ||
           Math.abs(x - msToX(activeRegion.toMs, viewStartMs, viewEndMs, width)) <= BOUNDARY_HIT_PX);
       const nearSegEdge =
-        onBoundaryDrag !== undefined &&
+        showSegmentBounds && onBoundaryDrag !== undefined &&
         segments.some((seg) => {
           const sx = msToX(seg.startMs, viewStartMs, viewEndMs, width);
           const ex = msToX(seg.endMs, viewStartMs, viewEndMs, width);
@@ -457,7 +478,9 @@ export function WaveformCanvas(props: WaveformProps) {
   };
 
   const handlePointerUp = (e: PointerEvent<HTMLCanvasElement>): void => {
-    const { ms, x } = clientXToMs(e.clientX);
+    const { ms, x } = pointerTime(e.clientX);
+    dirty.current = true;
+    if (hover.current) hover.current.hidden = true;
     const drag = dragRef.current;
     dragRef.current = null;
     dragPreviewRef.current = null;
@@ -466,7 +489,11 @@ export function WaveformCanvas(props: WaveformProps) {
       e.currentTarget.releasePointerCapture(e.pointerId);
     }
 
+    if (drag === null && e.button !== 2) return;
     if (drag?.kind === "boundary") {
+      const segment = segments[drag.index];
+      if (segment?.id !== drag.segmentId ||
+        ms === (drag.edge === "start" ? segment.startMs : segment.endMs)) return;
       onBoundaryDrag?.({ segmentId: drag.segmentId, edge: drag.edge, toMs: ms, phase: "commit" });
       return;
     }
@@ -498,26 +525,38 @@ export function WaveformCanvas(props: WaveformProps) {
   };
 
   return (
-    <canvas
-      ref={canvasRef}
-      style={{
-        width: "100%",
-        height: `${String(heightPx)}px`,
-        display: "block",
-        cursor: "crosshair",
-        touchAction: "none",
-      }}
-      onPointerDown={handlePointerDown}
-      onPointerMove={handlePointerMove}
-      onPointerUp={handlePointerUp}
-      onPointerCancel={() => {
-        dragRef.current = null;
-        dragPreviewRef.current = null;
-        boundaryPreviewRef.current = null;
-      }}
-      onContextMenu={(e) => {
-        e.preventDefault();
-      }}
-    />
+    <div style={{ position: "relative", overflow: "hidden" }}>
+      <canvas
+        ref={canvasRef}
+        style={{
+          width: "100%",
+          height: `${String(heightPx)}px`,
+          display: "block",
+          cursor: "crosshair",
+          touchAction: "none",
+        }}
+        onPointerDown={handlePointerDown}
+        onPointerMove={handlePointerMove}
+        onPointerUp={handlePointerUp}
+        onPointerLeave={() => {
+          if (hover.current) hover.current.hidden = true;
+        }}
+        onPointerCancel={() => {
+          dirty.current = true;
+          if (hover.current) hover.current.hidden = true;
+          dragRef.current = null;
+          dragPreviewRef.current = null;
+          boundaryPreviewRef.current = null;
+        }}
+        onContextMenu={(e) => {
+          e.preventDefault();
+        }}
+      />
+      <div hidden ref={cursor} aria-hidden="true" style={{ position: "absolute", inset: "0 auto 0 0",
+        width: 2, background: "#f43f5e", pointerEvents: "none" }} />
+      <div hidden ref={hover} aria-hidden="true" style={{ position: "absolute", top: 16,
+        pointerEvents: "none", background: "#0f172a", color: "#e0f2fe", font: "12px monospace",
+        padding: "2px 6px", borderRadius: 4 }} />
+    </div>
   );
 }

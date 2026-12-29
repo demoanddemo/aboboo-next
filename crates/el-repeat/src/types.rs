@@ -10,12 +10,41 @@ pub enum RepeatMode {
     /// Segment-based intensive listening (`SPEC-PLY §2.1`).
     #[default]
     Marked,
-    /// Continuous listening with one-key region capture (`SPEC-PLY §2.2`).
-    OneKey,
-    /// Manual A-B loop capture (`SPEC-PLY §2.3`).
-    TwoKey,
+    /// Keyboard and pointer selection share one region (ADR-0001).
+    #[serde(alias = "oneKey", alias = "twoKey")]
+    Range,
     /// Continuous playback without segment stopping.
     Continuous,
+}
+
+impl RepeatMode {
+    /// Parse persisted and IPC names, including legacy modes (PLY-009).
+    pub fn from_name(name: &str) -> Self {
+        match name {
+            "range" | "oneKey" | "twoKey" => Self::Range,
+            "continuous" => Self::Continuous,
+            _ => Self::Marked,
+        }
+    }
+
+    /// Canonical name used by IPC and SQLite.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Marked => "marked",
+            Self::Range => "range",
+            Self::Continuous => "continuous",
+        }
+    }
+
+    /// Cycle in selector order (PLY §2).
+    #[must_use]
+    pub const fn next(self) -> Self {
+        match self {
+            Self::Marked => Self::Range,
+            Self::Range => Self::Continuous,
+            Self::Continuous => Self::Marked,
+        }
+    }
 }
 
 /// Loop count setting (`PLY-040`).

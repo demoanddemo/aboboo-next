@@ -14,6 +14,11 @@ export const commands = {
 	setPlaybackRate: (rate: number | null, options?: InvokeOptions) => __TAURI_INVOKE<number | null>("set_playback_rate", { rate }, options),
 	setPlaybackVolume: (volume: number | null, options?: InvokeOptions) => __TAURI_INVOKE<number | null>("set_playback_volume", { volume }, options),
 	setRepeatMode: (mode: string, options?: InvokeOptions) => __TAURI_INVOKE<PlaybackViewDto_Serialize>("set_repeat_mode", { mode }, options),
+	listRepeatPlans: (options?: InvokeOptions) => __TAURI_INVOKE<RepeatPlanDto_Serialize[]>("list_repeat_plans", undefined, options),
+	saveRepeatPlan: (plan: RepeatPlanDto_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<PlaybackViewDto_Serialize>("save_repeat_plan", { plan }, options),
+	deleteRepeatPlan: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<PlaybackViewDto_Serialize>("delete_repeat_plan", { id }, options),
+	setRepeatPlan: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<PlaybackViewDto_Serialize>("set_repeat_plan", { id }, options),
+	setRepeatLoops: (count: number | null, options?: InvokeOptions) => __TAURI_INVOKE<PlaybackViewDto_Serialize>("set_repeat_loops", { count }, options),
 	pollPlayback: (options?: InvokeOptions) => __TAURI_INVOKE<PlaybackViewDto_Serialize | null>("poll_playback", undefined, options),
 	splitSegmentAt: (atMs: number | null, options?: InvokeOptions) => __TAURI_INVOKE<SegmentViewDto[]>("split_segment_at", { atMs }, options),
 	mergeNextSegment: (segmentId: string, options?: InvokeOptions) => __TAURI_INVOKE<SegmentViewDto[]>("merge_next_segment", { segmentId }, options),
@@ -362,6 +367,8 @@ export type HealthStatus = {
 	ready: boolean,
 };
 
+export type PauseDto = "default" | "custom" | ({ fixedMs: number }) & { segmentRatio?: never } | ({ segmentRatio: number | null }) & { fixedMs?: never };
+
 /**  Live playback state DTO. */
 export type PlaybackViewDto = PlaybackViewDto_Serialize | PlaybackViewDto_Deserialize;
 
@@ -379,6 +386,16 @@ export type PlaybackViewDto_Deserialize = {
 	currentSegmentId?: string | null,
 	/**  Active A-B region. */
 	region?: RegionDto | null,
+	/**  Active repeat preset. */
+	planId: string,
+	/**  Passes per plan. */
+	passCount: number,
+	/**  Rounds, absent for infinite repetition. */
+	loopCount?: number | null,
+	/**  Subtitle override for the current pass. */
+	textView: SubtitleView,
+	/**  Remaining post-pass delay in milliseconds. */
+	waitMs: number,
 	/**  Zero-based pass index. */
 	passIndex: number,
 	/**  Zero-based loop index. */
@@ -403,6 +420,16 @@ export type PlaybackViewDto_Serialize = {
 	currentSegmentId: string | null,
 	/**  Active A-B region. */
 	region: RegionDto | null,
+	/**  Active repeat preset. */
+	planId: string,
+	/**  Passes per plan. */
+	passCount: number,
+	/**  Rounds, absent for infinite repetition. */
+	loopCount: number | null,
+	/**  Subtitle override for the current pass. */
+	textView: SubtitleView,
+	/**  Remaining post-pass delay in milliseconds. */
+	waitMs: number,
 	/**  Zero-based pass index. */
 	passIndex: number,
 	/**  Zero-based loop index. */
@@ -429,6 +456,38 @@ export type RegionDto = {
 	fromMs: number | null,
 	/**  Exclusive end timestamp in milliseconds. */
 	toMs: number | null,
+};
+
+export type RepeatPassDto = RepeatPassDto_Serialize | RepeatPassDto_Deserialize;
+
+export type RepeatPassDto_Deserialize = {
+	rate?: number | null,
+	volume?: number | null,
+	pause: PauseDto,
+	textView: SubtitleView,
+};
+
+export type RepeatPassDto_Serialize = {
+	rate: number | null,
+	volume: number | null,
+	pause: PauseDto,
+	textView: SubtitleView,
+};
+
+export type RepeatPlanDto = RepeatPlanDto_Serialize | RepeatPlanDto_Deserialize;
+
+export type RepeatPlanDto_Deserialize = {
+	id: string,
+	name: string,
+	builtin: boolean,
+	passes: RepeatPassDto_Deserialize[],
+};
+
+export type RepeatPlanDto_Serialize = {
+	id: string,
+	name: string,
+	builtin: boolean,
+	passes: RepeatPassDto_Serialize[],
 };
 
 /**  Segment DTO exported to TypeScript. */
@@ -483,6 +542,8 @@ export type StudyStatsViewDto = {
 	checkedInToday: boolean,
 };
 
+export type SubtitleView = "default" | "showAll" | "hideText" | "translationOnly";
+
 /**  Vocabulary entry DTO. */
 export type VocabViewDto = {
 	/**  Entry ID. */
@@ -512,6 +573,8 @@ export type WorkspaceViewDto = WorkspaceViewDto_Serialize | WorkspaceViewDto_Des
 
 /**  Workspace DTO returned by `open_media`. */
 export type WorkspaceViewDto_Deserialize = {
+	/**  Diagnostic for an unavailable audio output device. */
+	outputError?: string | null,
 	/**  Quick hash for `el://peaks/<quickHash>/<level>`. */
 	quickHash: string,
 	/**  Media title. */
@@ -522,7 +585,7 @@ export type WorkspaceViewDto_Deserialize = {
 	durationMs: number | null,
 	/**  Loaded segments. */
 	segments: SegmentViewDto[],
-	/**  Active repeat mode (`"marked" | "oneKey" | "twoKey" | "continuous"`). */
+	/**  Active repeat mode (`"marked" | "range" | "continuous"`). */
 	repeatMode: string,
 	/**  Currently selected segment ID. */
 	currentSegmentId?: string | null,
@@ -534,6 +597,8 @@ export type WorkspaceViewDto_Deserialize = {
 
 /**  Workspace DTO returned by `open_media`. */
 export type WorkspaceViewDto_Serialize = {
+	/**  Diagnostic for an unavailable audio output device. */
+	outputError: string | null,
 	/**  Quick hash for `el://peaks/<quickHash>/<level>`. */
 	quickHash: string,
 	/**  Media title. */
@@ -544,7 +609,7 @@ export type WorkspaceViewDto_Serialize = {
 	durationMs: number | null,
 	/**  Loaded segments. */
 	segments: SegmentViewDto[],
-	/**  Active repeat mode (`"marked" | "oneKey" | "twoKey" | "continuous"`). */
+	/**  Active repeat mode (`"marked" | "range" | "continuous"`). */
 	repeatMode: string,
 	/**  Currently selected segment ID. */
 	currentSegmentId: string | null,

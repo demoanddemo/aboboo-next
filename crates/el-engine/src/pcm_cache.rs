@@ -102,6 +102,24 @@ pub fn compute_quick_hash(path: &Path) -> Result<String, EngineError> {
     Ok(hex)
 }
 
+// T-101b: keep the existing 64-byte header and sample offsets. Bytes 24..32
+// store a version and decoder flag, 32..64 bind this file to the entire source.
+const CACHE_VERSION: &[u8; 7] = b"ELHIT01";
+
+pub(crate) fn source_digest(path: &Path) -> Result<[u8; 32], EngineError> {
+    let mut file = File::open(path)?;
+    let mut buf = vec![0; 256 * 1024];
+    let mut hash = Sha256::new();
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hash.update(&buf[..n]);
+    }
+    Ok(hash.finalize().into())
+}
+
 /// Streaming writer for a `.pcm` cache file.
 pub struct PcmCacheWriter {
     file: File,
@@ -207,6 +225,58 @@ impl PcmCacheReader {
         let mmap = unsafe { Mmap::map(&file)? };
         let header = PcmHeader::decode(&mmap, path)?;
         Ok(Self { mmap, header })
+    }
+
+    fn fingerprint(&self, source: &[u8; 32], fallback: u8) -> [u8; 32] {
+        Sha256::new()
+            .chain_update(CACHE_VERSION)
+            .chain_update([fallback])
+            .chain_update(source)
+            .chain_update(&self.mmap[..24])
+            .chain_update(&self.mmap[HEADER_LEN..])
+            .finalize()
+            .into()
+    }
+
+    // Only the private staging file may be sealed. Drop its mapping before writing.
+    pub(crate) fn seal(path: &Path, source: &[u8; 32], fallback: bool) -> Result<(), EngineError> {
+        let flag = u8::from(fallback);
+        let digest = Self::open(path)?.fingerprint(source, flag);
+        let mut file = OpenOptions::new().write(true).open(path)?;
+        file.seek(SeekFrom::Start(24))?;
+        file.write_all(CACHE_VERSION)?;
+        file.write_all(&[flag])?;
+        file.write_all(&digest)?;
+        Ok(())
+    }
+
+    pub(crate) fn cached_decoder(&self, source: &[u8; 32], channels: u16) -> Option<bool> {
+        let header = self.header;
+        let bytes = usize::try_from(header.written_frames)
+            .ok()?
+            .checked_mul(usize::from(channels) * 2)?
+            .checked_add(HEADER_LEN)?;
+        let flag = self.mmap[31];
+        if !header.complete
+            || header.channels != channels
+            || header.written_frames == 0
+            || bytes != self.mmap.len()
+            || &self.mmap[24..31] != CACHE_VERSION
+            || flag > 1
+            || self.mmap[32..64] != self.fingerprint(source, flag)
+        {
+            return None;
+        }
+        Some(flag == 1)
+    }
+
+    /// Binds derived data (such as waveform peaks) to this exact PCM generation.
+    pub fn derived_digest(&self, payload: &[u8]) -> [u8; 32] {
+        Sha256::new()
+            .chain_update(&self.mmap[32..64])
+            .chain_update(payload)
+            .finalize()
+            .into()
     }
 
     /// Returns the parsed PCM header.

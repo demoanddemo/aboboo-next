@@ -111,13 +111,13 @@ impl RepeatPlan {
                     rate: PassValue::Fixed(1.0),
                     volume: PassValue::Default,
                     post_pause: PostPause::Fixed(Ms(500)),
-                    text_view: TextView::Default,
+                    text_view: TextView::HideText,
                 },
                 Pass {
                     rate: PassValue::Fixed(0.75),
                     volume: PassValue::Default,
                     post_pause: PostPause::Fixed(Ms(500)),
-                    text_view: TextView::Default,
+                    text_view: TextView::HideText,
                 },
                 Pass {
                     rate: PassValue::Fixed(1.0),
@@ -129,19 +129,13 @@ impl RepeatPlan {
         }
     }
 
-    /// Built-in "Oral Practice" plan: 100%/1.2x -> 100%/1.2x -> 100%/1.5x (`HideText`) (`PLY-043`).
+    /// Built-in "Oral Practice" plan: 100%/1.2x -> 100%/1.5x (`HideText`) (`PLY-043`).
     pub fn oral_practice() -> Self {
         Self {
             id: "builtin-oral".to_string(),
             name: "Oral Practice".to_string(),
             builtin: true,
             passes: vec![
-                Pass {
-                    rate: PassValue::Fixed(1.0),
-                    volume: PassValue::Default,
-                    post_pause: PostPause::SegmentRatio(1.2),
-                    text_view: TextView::Default,
-                },
                 Pass {
                     rate: PassValue::Fixed(1.0),
                     volume: PassValue::Default,

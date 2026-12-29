@@ -1,4 +1,4 @@
-﻿//! Pure repeat scheduling state machine for `EchoLoop` (`SPEC-PLY`).
+//! Pure repeat scheduling state machine for `EchoLoop` (`SPEC-PLY`).
 
 pub mod machine;
 pub mod plan;
@@ -276,11 +276,11 @@ mod tests {
     }
 
     #[test]
-    fn at_ply_008_one_key_left_captures_region() -> Result<(), ModelError> {
+    fn at_ply_008_range_left_captures_region() -> Result<(), ModelError> {
         let segs = SegmentList::new(vec![seg(1, 10_000, 14_000, true)], Ms(20_000))?;
         let ctx = default_ctx(&segs);
         let state = RepeatState {
-            mode: RepeatMode::OneKey,
+            mode: RepeatMode::Range,
             pos: Ms(12_300),
             ..RepeatState::default()
         };
@@ -298,6 +298,256 @@ mod tests {
             [EngineCmd::PlayRange {
                 from: Ms(10_000),
                 to: Some(Ms(12_300)),
+                ..
+            }]
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn at_ply_009_range_right_click_and_finite_resume() -> Result<(), ModelError> {
+        let segs = five_segments()?;
+        let ctx = default_ctx(&segs);
+        let state = RepeatState {
+            mode: RepeatMode::Range,
+            phase: Phase::Playing,
+            pos: Ms(3300),
+            ..RepeatState::default()
+        };
+        let click = |at, button| RepeatEvent::Click {
+            at: Ms(at),
+            button,
+            on_highlighted: false,
+            segment_index: None,
+        };
+        let (paused, cmds) = step(&state, click(4000, Button::Right), &ctx);
+        assert_eq!(paused.pos, Ms(3300));
+        assert_eq!(paused.phase, Phase::PausedPlaying);
+        assert_eq!(cmds, [EngineCmd::Pause]);
+        let (selected, _) = step(&paused, click(2500, Button::Right), &ctx);
+        assert_eq!(
+            selected.region,
+            Some(Region {
+                from: Ms(2500),
+                to: Ms(3300)
+            })
+        );
+        let (cleared, _) = step(&selected, click(4400, Button::Left), &ctx);
+        assert_eq!((cleared.region, cleared.pos), (None, Ms(4400)));
+        let (done, cmds) = step(
+            &selected,
+            RepeatEvent::RangeFinished {
+                token: selected.active_token,
+            },
+            &ctx,
+        );
+        assert_eq!(done.region, None);
+        assert!(matches!(
+            cmds.as_slice(),
+            [EngineCmd::PlayRange {
+                from: Ms(3300),
+                to: None,
+                ..
+            }]
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn range_keys_and_mode_changes_ignore_stale_tokens() -> Result<(), ModelError> {
+        let segs = five_segments()?;
+        let ctx = default_ctx(&segs);
+        let state = RepeatState {
+            mode: RepeatMode::Range,
+            pos: Ms(2300),
+            ..RepeatState::default()
+        };
+        let (right, _) = step(&state, RepeatEvent::Action(Action::RepeatKey2), &ctx);
+        assert_eq!(
+            right.region,
+            Some(Region {
+                from: Ms(2300),
+                to: Ms(4000)
+            })
+        );
+        let (left, _) = step(&right, RepeatEvent::Action(Action::RepeatKey1), &ctx);
+        assert_eq!(
+            left.region,
+            Some(Region {
+                from: Ms(2000),
+                to: Ms(4000)
+            })
+        );
+        let (next, _) = step(&left, RepeatEvent::Action(Action::RepeatKey2), &ctx);
+        assert_eq!(
+            next.region,
+            Some(Region {
+                from: Ms(4000),
+                to: Ms(6000)
+            })
+        );
+        let (changed, cmds) = step(&next, RepeatEvent::SetMode(RepeatMode::Continuous), &ctx);
+        assert!(matches!(
+            cmds.as_slice(),
+            [EngineCmd::PlayRange {
+                from: Ms(4000),
+                to: None,
+                ..
+            }]
+        ));
+        let (after, cmds) = step(
+            &changed,
+            RepeatEvent::RangeFinished {
+                token: next.active_token,
+            },
+            &ctx,
+        );
+        assert_eq!(after, changed);
+        assert_eq!(cmds, Vec::<EngineCmd>::new());
+        Ok(())
+    }
+
+    #[test]
+    fn legacy_mode_names_and_cycle_order() {
+        for name in ["oneKey", "twoKey", "range"] {
+            assert_eq!(RepeatMode::from_name(name), RepeatMode::Range);
+        }
+        let mode = RepeatMode::Marked;
+        assert_eq!(mode.next().as_str(), "range");
+        assert_eq!(mode.next().next(), RepeatMode::Continuous);
+        assert_eq!(mode.next().next().next(), mode);
+    }
+
+    #[test]
+    fn ply_043_presets_have_expected_passes_and_visibility() {
+        let plans = RepeatPlan::builtins();
+        assert_eq!(
+            plans.iter().map(|p| p.passes.len()).collect::<Vec<_>>(),
+            [1, 3, 2, 1]
+        );
+        assert_eq!(
+            plans[1]
+                .passes
+                .iter()
+                .map(|p| p.text_view)
+                .collect::<Vec<_>>(),
+            [TextView::HideText, TextView::HideText, TextView::Default]
+        );
+        assert_eq!(plans[2].passes[1].post_pause, PostPause::SegmentRatio(1.5));
+        assert_eq!(plans[3].passes[0].text_view, TextView::HideText);
+    }
+
+    #[test]
+    fn cleared_region_never_resumes_old_transport_target() -> Result<(), ModelError> {
+        let segs = five_segments()?;
+        let mut ctx = default_ctx(&segs);
+        ctx.toolbar_rate = 1.25;
+        let state = RepeatState {
+            mode: RepeatMode::Range,
+            plan: RepeatPlan::listening_practice(),
+            region: Some(Region {
+                from: Ms(2200),
+                to: Ms(3400),
+            }),
+            pos: Ms(2600),
+            phase: Phase::PausedPlaying,
+            pass_index: 1,
+            ..RepeatState::default()
+        };
+        let (cleared, _) = step(&state, RepeatEvent::ClearRegion, &ctx);
+        assert_eq!((cleared.region, cleared.pass_index), (None, 0));
+        let (_, cmds) = step(&cleared, RepeatEvent::Action(Action::TransportToggle), &ctx);
+        assert!(matches!(
+            cmds.as_slice(),
+            [EngineCmd::PlayRange {
+                from: Ms(2600),
+                to: None,
+                rate: 1.25,
+                ..
+            }]
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn ply_042_custom_pass_overrides_only_requested_fields() -> Result<(), ModelError> {
+        let segs = five_segments()?;
+        let mut ctx = default_ctx(&segs);
+        ctx.toolbar_rate = 1.25;
+        ctx.toolbar_volume = 0.5;
+        let mut state = RepeatState::default();
+        state.plan.passes = vec![
+            Pass {
+                rate: PassValue::Fixed(0.7),
+                volume: PassValue::Fixed(0.0),
+                post_pause: PostPause::Fixed(Ms(350)),
+                text_view: TextView::TranslationOnly,
+            },
+            Pass {
+                rate: PassValue::Fixed(0.85),
+                post_pause: PostPause::SegmentRatio(0.5),
+                ..Pass::default()
+            },
+            Pass::default(),
+        ];
+        let (first, cmds) = step(&state, RepeatEvent::Action(Action::TransportToggle), &ctx);
+        assert!(matches!(
+            cmds.as_slice(),
+            [EngineCmd::PlayRange {
+                rate: 0.7,
+                volume: 0.0,
+                ..
+            }]
+        ));
+        let (pause, cmds) = step(
+            &first,
+            RepeatEvent::RangeFinished {
+                token: first.active_token,
+            },
+            &ctx,
+        );
+        assert!(matches!(
+            cmds.as_slice(),
+            [EngineCmd::Wait { ms: Ms(350), .. }]
+        ));
+        let (second, cmds) = step(
+            &pause,
+            RepeatEvent::PauseElapsed {
+                token: pause.active_token,
+            },
+            &ctx,
+        );
+        assert!(matches!(
+            cmds.as_slice(),
+            [EngineCmd::PlayRange {
+                rate: 0.85,
+                volume: 0.5,
+                ..
+            }]
+        ));
+        let (pause, cmds) = step(
+            &second,
+            RepeatEvent::RangeFinished {
+                token: second.active_token,
+            },
+            &ctx,
+        );
+        assert!(matches!(
+            cmds.as_slice(),
+            [EngineCmd::Wait { ms: Ms(1000), .. }]
+        ));
+        let (_, cmds) = step(
+            &pause,
+            RepeatEvent::PauseElapsed {
+                token: pause.active_token,
+            },
+            &ctx,
+        );
+        assert!(matches!(
+            cmds.as_slice(),
+            [EngineCmd::PlayRange {
+                rate: 1.25,
+                volume: 0.5,
                 ..
             }]
         ));
@@ -322,7 +572,7 @@ mod tests {
                     6 => RepeatEvent::RangeFinished { token: state.active_token },
                     7 => RepeatEvent::PauseElapsed { token: state.active_token },
                     8 => RepeatEvent::Tick { pos: Ms(3500) },
-                    9 => RepeatEvent::SetMode(RepeatMode::OneKey),
+                    9 => RepeatEvent::SetMode(RepeatMode::Range),
                     10 => RepeatEvent::SetMode(RepeatMode::Marked),
                     _ => RepeatEvent::SegmentsChanged,
                 };

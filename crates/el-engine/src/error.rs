@@ -10,6 +10,15 @@ pub enum EngineError {
     #[error("io error: {0}")]
     Io(#[from] std::io::Error),
 
+    /// Audio output initialization failed (PLY-007).
+    #[error("audio output ({stage}): {reason}")]
+    AudioOutput {
+        /// Device setup step that failed.
+        stage: &'static str,
+        /// Platform diagnostic.
+        reason: String,
+    },
+
     /// Invalid or corrupted PCM cache header.
     #[error("invalid pcm cache file `{path}`: {reason}")]
     InvalidPcmCache {

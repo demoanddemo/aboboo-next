@@ -1,4 +1,4 @@
-﻿//! Real-time audio playback/recording, transport, and PCM cache for `EchoLoop`.
+//! Real-time audio playback/recording, transport, and PCM cache for `EchoLoop`.
 
 pub mod cpal_out;
 pub mod decoder;
@@ -64,6 +64,105 @@ mod tests {
         Ok(())
     }
 
+    // T-101b / PLY-001: cache hits must leave the published file in place.
+    #[test]
+    fn reuse_valid_pcm_and_rebuild_damaged_or_stale_files() -> Result<(), Box<dyn std::error::Error>>
+    {
+        use std::io::{Seek, SeekFrom, Write};
+        use std::time::SystemTime;
+        let dir = tempdir()?;
+        let wav = dir.path().join("lesson.wav");
+        let cache = dir.path().join("pcm");
+        let mut writer = WavWriter::create(
+            &wav,
+            WavSpec {
+                channels: 1,
+                sample_rate: 44100,
+                bits_per_sample: 16,
+                sample_format: SampleFormat::Int,
+            },
+        )?;
+        for _ in 0..100_000 {
+            writer.write_sample(100_i16)?;
+        }
+        writer.finalize()?;
+        let open = || decode_to_pcm_cache(&wav, &cache, 1, None);
+        let initial = open()?;
+        let path = &initial.pcm_path;
+        let valid = fs::read(path)?;
+        fs::File::options()
+            .write(true)
+            .open(path)?
+            .set_modified(SystemTime::UNIX_EPOCH)?;
+        let stamp = fs::metadata(path)?.modified()?;
+        assert_eq!(initial, open()?);
+        assert_eq!(
+            fs::metadata(path)?.modified()?,
+            stamp,
+            "cache rewritten on hit"
+        );
+
+        for offset in [0, 8, 14, 16, 32, 1000] {
+            let mut broken = valid.clone();
+            broken[offset] ^= 1;
+            fs::write(path, broken)?;
+            open()?;
+            assert!(
+                fs::read(path)? == valid,
+                "failed to rebuild at offset {offset}"
+            );
+        }
+        fs::write(path, &valid[..valid.len() - 1])?;
+        open()?;
+        assert!(fs::read(path)? == valid);
+
+        // Change only the middle, keeping the quick hash, size and timestamp intact.
+        let mut src = fs::File::options().write(true).open(&wav)?;
+        let modified = src.metadata()?.modified()?;
+        src.seek(SeekFrom::Start(100_000))?;
+        src.write_all(&200_i16.to_le_bytes())?;
+        src.set_modified(modified)?;
+        drop(src);
+        assert_eq!(initial.quick_hash, open()?.quick_hash);
+        assert!(fs::read(path)?[64..] != valid[64..]);
+        Ok(())
+    }
+
+    // PLY-001: a decoder must never truncate the file held by an active reader.
+    #[test]
+    fn reopening_media_preserves_previous_pcm_generation() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let dir = tempdir()?;
+        let wav = dir.path().join("lesson.wav");
+        let cache = dir.path().join("pcm");
+        let mut writer = WavWriter::create(
+            &wav,
+            WavSpec {
+                channels: 1,
+                sample_rate: 44100,
+                bits_per_sample: 16,
+                sample_format: SampleFormat::Int,
+            },
+        )?;
+        for sample in 0_i16..2048 {
+            writer.write_sample(sample)?;
+        }
+        writer.finalize()?;
+
+        let mono = decode_to_pcm_cache(&wav, &cache, 1, None)?;
+        let previous = dir.path().join("playing.pcm");
+        fs::hard_link(&mono.pcm_path, &previous)?;
+        let before = fs::read(&previous)?;
+        let stereo = decode_to_pcm_cache(&wav, &cache, 2, None)?;
+        assert_eq!(PcmCacheReader::open(&stereo.pcm_path)?.header().channels, 2);
+        assert!(
+            fs::read(previous)? == before,
+            "active PCM file was rewritten"
+        );
+        assert_eq!(fs::read_dir(cache)?.count(), 1);
+        Ok(())
+    }
+
     #[test]
     fn decode_failure_includes_format_name() -> Result<(), Box<dyn std::error::Error>> {
         let dir = tempdir()?;
@@ -81,6 +180,7 @@ mod tests {
             err,
             Err(EngineError::DecodeFailed { ref format, .. }) if format == "WMA"
         ));
+        assert_eq!(fs::read_dir(cache_dir)?.count(), 0);
         Ok(())
     }
 

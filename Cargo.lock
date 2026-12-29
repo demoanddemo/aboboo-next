@@ -1329,7 +1329,7 @@ dependencies = [
  "hound",
  "memmap2",
  "rtrb",
- "sha2 0.10.9",
+ "sha2 0.11.3",
  "symphonia",
  "tempfile",
  "thiserror 2.0.21",
