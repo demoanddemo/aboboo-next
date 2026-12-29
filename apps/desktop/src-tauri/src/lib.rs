@@ -638,6 +638,23 @@ fn redo_segment_edit(state: State<'_, ManagedApp>) -> Result<Vec<SegmentViewDto>
 }
 
 #[tauri::command]
+fn review_segments(
+    state: State<'_, ManagedApp>,
+    min_segment_ms: u32,
+) -> Result<Vec<(String, String)>, AppError> {
+    Ok(lock_app(&state)?.review_segments(min_segment_ms)?)
+}
+
+#[tauri::command]
+fn pause_centers(
+    state: State<'_, ManagedApp>,
+    noise_threshold: u16,
+    min_pause_ms: u32,
+) -> Result<Vec<u32>, AppError> {
+    Ok(lock_app(&state)?.pause_centers(noise_threshold, min_pause_ms)?)
+}
+
+#[tauri::command]
 fn preview_auto_segment(
     state: State<'_, ManagedApp>,
     noise_threshold: u16,
@@ -1531,6 +1548,8 @@ fn build_specta() -> Builder<tauri::Wry> {
         shift_all_segments,
         undo_segment_edit,
         redo_segment_edit,
+        review_segments,
+        pause_centers,
         preview_auto_segment,
         apply_auto_segment,
         check_dictation_sentence,

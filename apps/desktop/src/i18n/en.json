@@ -13,6 +13,18 @@
     "library": "Library & Vocab",
     "settings": "Settings & About"
   },
+  "review": {
+    "menu": "Waveform actions",
+    "play": "Play here",
+    "mark": "Mark for playback",
+    "unmark": "Unmark",
+    "split": "Split here",
+    "short": "Short",
+    "long": "Long",
+    "next": "Next to review · {{count}}",
+    "criteria": "Under {{ms}}ms or over 12 seconds. Locate without following playback.",
+    "gestures": "Drag to loop · Alt bypasses pause snapping · Right-click to mark · Shift + right-click for actions · Shift + click to split · Alt + W for layout"
+  },
   "subtitleEditor": {
     "title": "Edit subtitles",
     "open": "Double-click to edit text and translation",

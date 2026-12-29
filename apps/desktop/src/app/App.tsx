@@ -1,3 +1,4 @@
+import { SegmentMenu, useSegmentReview, type CutMenu } from "../features/player/SegmentReview.js";
 import { SubtitleEditor, type Column } from "../features/player/SubtitleEditor.js";
 import { RepeatControls } from "../features/player/RepeatControls.js";
 import { getDefaultBindings, type KeyBinding, resolveKeyEvent } from "@echoloop/keymap";
@@ -511,6 +512,37 @@ export function App() {
     else if (stepNum === 5) setActiveTab("library");
   };
 
+  const { issues, pauses } = useSegmentReview(workspace?.quickHash, workspace?.segments,
+    minSegmentMs, noiseThreshold, minPauseMs, reportEditError);
+  const [menu, setMenu] = useState<CutMenu | null>(null);
+  const [reviewId, setReviewId] = useState<string | null>(null);
+  const openMenu = (ms: number, x: number, y: number) => { setMenu({ms, x, y}); };
+
+  const locateSegment = (index: number) => {
+    const seg = workspace?.segments[index];
+    if (!seg) return;
+    const start = seg.startMs ?? 0;
+    const end = seg.endMs ?? 0;
+    const list = subtitleList.current;
+    const row = list?.children.item(index);
+    if (list && row) {
+      list.scrollTop += row.getBoundingClientRect().top - list.getBoundingClientRect().top
+        - (list.clientHeight - row.getBoundingClientRect().height) / 2;
+    }
+    setReviewId(seg.id);
+    setFollow(false);
+    if (waveformLayout === "zoomOnly") setWaveformLayout("dual");
+    setViewRange({startMs: Math.max(0, start - 1000), endMs: Math.min(duration, end + 1000)});
+  };
+
+  const nextIssue = () => {
+    if (!workspace) return;
+    const rows = workspace.segments;
+    const current = rows.findIndex(seg => seg.id === (follow ? activeSegmentId : reviewId));
+    const next = rows.findIndex((seg, index) => index > current && issues.has(seg.id));
+    locateSegment(next < 0 ? rows.findIndex(seg => issues.has(seg.id)) : next);
+  };
+
   const waveformSegments: WaveformSegment[] = useMemo(() => {
     if (workspace === null) return [];
     return workspace.segments.map((s) => ({
@@ -519,8 +551,9 @@ export function App() {
       endMs: s.endMs ?? 0,
       selected: s.selected,
       highlighted: s.id === activeSegmentId,
+      review: issues.get(s.id),
     }));
-  }, [activeSegmentId, workspace]);
+  }, [activeSegmentId, workspace, issues]);
 
   const handleSegmentClick = (ev: SegmentClickEvent): void => {
     if (workspace === null) return;
@@ -1204,6 +1237,13 @@ export function App() {
                 </div>
               )}
 
+              {menu && (
+                <SegmentMenu at={menu} segments={workspace.segments} onClose={() => { setMenu(null); }}
+                  onEdit={index => { navigateEditor(index, "text"); }} onSplit={handleSplitRequest}
+                  onMerge={editMarker} onMark={seg => { edit(commands.setSegmentSelected(seg.id, !seg.selected)); }}
+                  onPlay={(ms, index) => { void commands.clickWaveform(ms, "left", false, index)
+                    .then(applyPlayback).catch(reportEditError); }} />
+              )}
               {waveformLayout !== "zoomOnly" && (
                 <WaveformCanvas
                   mediaHash={workspace.quickHash}
@@ -1211,7 +1251,7 @@ export function App() {
                   durationMs={workspace.durationMs ?? 0}
                   viewStartMs={viewRange.startMs}
                   viewEndMs={viewRange.endMs}
-                  segments={waveformSegments}
+                  segments={waveformSegments} pauses={pauses} onEditMenu={openMenu}
                   activeRegion={region}
                   isMac={isMac}
                   onMarkerEdit={editMarker}
@@ -1231,8 +1271,7 @@ export function App() {
               )}
               <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-zinc-400">
                 <span>
-                  {t("player.waveHint")} · 左键拖拽：框选区间复读 · 拖拽蓝边：微调句段边界 · 右键句段：切换标记 ·
-                  Shift+点击：切分句段 · Alt+W：切换视图
+                  {t("player.waveHint")} · {t("review.gestures")}
                 </span>
                 {region && (["fromMs", "toMs"] as const).map(edge => (
                   <button key={edge} type="button" className="el-group-btn font-mono focus:ring-1 focus:ring-sky-400"
@@ -1316,7 +1355,7 @@ export function App() {
                       durationMs={workspace.durationMs ?? 0}
                       viewStartMs={detail.startMs}
                       viewEndMs={detail.endMs}
-                      segments={waveformSegments}
+                      segments={waveformSegments} pauses={pauses} onEditMenu={openMenu}
                       activeRegion={region}
                       detail
                       isMac={isMac}
@@ -1831,6 +1870,10 @@ export function App() {
                   </span>
                 </h2>
                 <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                  <button type="button" className="el-btn el-btn-sm" onClick={nextIssue}
+                    disabled={issues.size === 0} title={t("review.criteria", {ms: minSegmentMs})}>
+                    {t("review.next", {count: issues.size})}
+                  </button>
                   <div className="el-group">
                     {(
                       [
@@ -1890,7 +1933,8 @@ export function App() {
                 {workspace.segments.map((seg, idx) => {
                   const isActive = seg.id === activeSegmentId;
                   return (
-                    <li key={seg.id} ref={isActive ? activeRow : null} className="group flex items-center gap-2">
+                    <li key={seg.id} ref={isActive ? activeRow : null}
+                      className={`group flex items-center gap-2 rounded-md ${!follow && reviewId === seg.id ? "ring-1 ring-inset ring-sky-500" : ""}`}>
                       <input
                         type="checkbox"
                         checked={seg.selected}
@@ -1929,6 +1973,13 @@ export function App() {
                       >
                         <span className="shrink-0 font-mono text-xs text-zinc-400">
                           {formatMs(seg.startMs ?? 0)} – {formatMs(seg.endMs ?? 0)}
+                          {issues.has(seg.id) && (
+                            <span title={t("review.criteria", {ms: minSegmentMs})}
+                              className={`ml-2 rounded px-1.5 py-0.5 ${issues.get(seg.id) === "short"
+                                ? "bg-amber-500/15 text-amber-500" : "bg-purple-500/15 text-purple-400"}`}>
+                              {t(issues.get(seg.id) === "short" ? "review.short" : "review.long")}
+                            </span>
+                          )}
                         </span>
                         <span className="flex-1">
                           {(blindPass && revealedSegId !== seg.id) ||

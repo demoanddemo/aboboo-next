@@ -38,20 +38,39 @@ export function timestamp(ms: number, precise = true) {
 
 // SEG-022. Mirror the 50ms model limit for previews, including linked cuts.
 export function boundaryTime(segments: readonly WaveformSegment[], index: number, edge: "start" | "end",
-  ms: number, msPerPixel: number, duration: number) {
+  ms: number, msPerPixel: number, duration: number, pauses: readonly number[] = []) {
   const segment = segments[index];
   if (!segment) return ms;
   const start = edge === "start";
   const neighbor = segments[index + (start ? -1 : 1)];
   const target = start ? neighbor?.endMs : neighbor?.startMs;
   const shared = target === (start ? segment.startMs : segment.endMs);
-  const snapped = target !== undefined && Math.abs(ms - target) < 8 * msPerPixel ? target : ms;
-  if (start) {
-    const min = neighbor ? (shared ? neighbor.startMs + 50 : neighbor.endMs) : 0;
-    return clamp(snapped, min, segment.endMs - 50);
+  const lower = start
+    ? (neighbor ? (shared ? neighbor.startMs + 50 : neighbor.endMs) : 0)
+    : segment.startMs + 50;
+  const upper = start ? segment.endMs - 50
+    : (neighbor ? (shared ? neighbor.endMs - 50 : neighbor.startMs) : duration);
+  const radius = 8 * msPerPixel;
+  if (target !== undefined && Math.abs(ms - target) < radius) return clamp(target, lower, upper);
+  // TODO(Q-012) Prefer the nearest valid internal pause, even on long recordings.
+  let lo = 0;
+  let hi = pauses.length;
+  while (lo < hi) {
+    const mid = Math.floor((lo + hi) / 2);
+    if ((pauses[mid] ?? Infinity) < ms) lo = mid + 1;
+    else hi = mid;
   }
-  const max = neighbor ? (shared ? neighbor.endMs - 50 : neighbor.startMs) : duration;
-  return clamp(snapped, segment.startMs + 50, max);
+  let best = ms;
+  let distance = radius;
+  for (const at of [pauses[lo - 1], pauses[lo]]) {
+    if (at === undefined || at < lower || at > upper) continue;
+    const delta = Math.abs(ms - at);
+    if (delta <= 150 && delta < distance) {
+      best = at;
+      distance = delta;
+    }
+  }
+  return clamp(best, lower, upper);
 }
 
 export function nudge(region: WaveformRegion, edge: keyof WaveformRegion, delta: number, duration: number) {

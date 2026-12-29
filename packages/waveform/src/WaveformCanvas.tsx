@@ -171,6 +171,10 @@ export function WaveformCanvas(props: WaveformProps) {
             }
             ctx.restore();
           }
+          if (seg.review) {
+            ctx.fillStyle = seg.review === "short" ? "#f59e0b" : "#c084fc";
+            ctx.fillRect(x1, cssH - 3, segW, 3);
+          }
           }
         }
 
@@ -387,6 +391,11 @@ export function WaveformCanvas(props: WaveformProps) {
   const handlePointerDown = (e: PointerEvent<HTMLCanvasElement>): void => {
     const { ms, x, width } = clientXToMs(e.clientX);
     modifiedPointer.current = null;
+    if (e.button === 2 && e.shiftKey && props.onEditMenu) {
+      modifiedPointer.current = e.pointerId;
+      props.onEditMenu(ms, e.clientX, e.clientY);
+      return;
+    }
     if ((props.isMac ? e.metaKey : e.ctrlKey) && (e.button === 0 || e.button === 2)) {
       modifiedPointer.current = e.pointerId;
       if (e.button === 0 && (props.detail !== true || e.altKey)) {
@@ -457,19 +466,19 @@ export function WaveformCanvas(props: WaveformProps) {
     }
   };
 
-  const pointerTime = (clientX: number) => {
+  const pointerTime = (clientX: number, bypass: boolean) => {
     const point = clientXToMs(clientX);
     const drag = dragRef.current;
     if (drag?.kind === "boundary") {
       point.ms = boundaryTime(segments, drag.index, drag.edge, point.ms,
-        (viewEndMs - viewStartMs) / point.width, durationMs);
+        (viewEndMs - viewStartMs) / point.width, durationMs, bypass ? [] : props.pauses);
     }
     return point;
   };
 
   const handlePointerMove = (e: PointerEvent<HTMLCanvasElement>): void => {
     const drag = dragRef.current;
-    const { ms, x, width } = pointerTime(e.clientX);
+    const { ms, x, width } = pointerTime(e.clientX, e.altKey);
     if (hover.current) {
       hover.current.hidden = false;
       hover.current.textContent = timestamp(ms);
@@ -521,7 +530,7 @@ export function WaveformCanvas(props: WaveformProps) {
       modifiedPointer.current = null;
       return;
     }
-    const { ms, x } = pointerTime(e.clientX);
+    const { ms, x } = pointerTime(e.clientX, e.altKey);
     dirty.current = true;
     if (hover.current) hover.current.hidden = true;
     const drag = dragRef.current;

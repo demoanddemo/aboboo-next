@@ -42,3 +42,12 @@ it("PLY-065 keeps A/B ordered and inside the recording", () => {
 it("PLY-065 never extends an existing short sentence beyond the recording", () => {
   expect(nudge({ fromMs: 930, toMs: 1000 }, "toMs", 10, 1000).toMs).toBe(1000);
 });
+
+it("SEG-022 prefers adjacent cuts, caps silence attraction and respects minimum duration", () => {
+  expect(boundaryTime(segments, 1, "start", 1060, 10, 4000, [1050])).toBe(1000);
+  expect(boundaryTime(segments, 1, "start", 1320, 10, 4000, [1200, 1350, 1900])).toBe(1350);
+  expect(boundaryTime(segments, 1, "start", 1320, 10, 4000, [1400])).toBe(1320);
+  expect(boundaryTime(segments, 1, "end", 1900, 100, 4000, [1700])).toBe(2400);
+  expect(boundaryTime(segments, 0, "start", 600, 100, 4000, [800])).toBe(600);
+  expect(boundaryTime(segments, 0, "start", 940, 10, 4000, [970])).toBe(940);
+});

@@ -724,6 +724,66 @@ impl AppService {
         Ok(segments_to_dtos(&session.segments))
     }
 
+    /// SEG-002: report duration outliers in timeline order without changing segments.
+    ///
+    /// # Errors
+    /// Returns an error if no media is open.
+    pub fn review_segments(
+        &self,
+        min_segment_ms: u32,
+    ) -> Result<Vec<(String, String)>, AppServiceError> {
+        let session = self
+            .session
+            .as_ref()
+            .ok_or(AppServiceError::NoActiveSession)?;
+        // TODO(Q-012) Advisory only. Do not reject long sentences or split them.
+        let lower = Ms(i64::from(min_segment_ms.clamp(150, 10000)));
+        Ok(session
+            .segments
+            .as_slice()
+            .iter()
+            .filter_map(|seg| {
+                let kind = if seg.duration() < lower {
+                    "short"
+                } else if seg.duration() > Ms(12000) {
+                    "long"
+                } else {
+                    return None;
+                };
+                Some((seg.id.0.to_string(), kind.to_owned()))
+            })
+            .collect())
+    }
+
+    /// SEG-022: reuse the active recording's verified waveform instead of decoding PCM.
+    ///
+    /// # Errors
+    /// Returns an error for a missing workspace or missing/invalid peak file.
+    pub fn pause_centers(
+        &self,
+        noise_threshold: u16,
+        min_pause_ms: u32,
+    ) -> Result<Vec<u32>, AppServiceError> {
+        let session = self
+            .session
+            .as_ref()
+            .ok_or(AppServiceError::NoActiveSession)?;
+        let path = self
+            .data_dir
+            .join("cache/peaks")
+            .join(format!("{}.peaks", session.quick_hash));
+        let bytes = fs::read(path)?;
+        let level = el_dsp::extract_level_bytes(&bytes, 0).ok_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::InvalidData, "invalid waveform cache")
+        })?;
+        Ok(el_dsp::peaks::pause_centers(
+            level,
+            session.sample_rate.0,
+            noise_threshold.clamp(500, 15000),
+            min_pause_ms.clamp(10, 6000),
+        ))
+    }
+
     /// Previews smart segmentation without modifying the workspace (`SEG-002`, `AT-SEG-008`).
     ///
     /// # Errors
@@ -2530,6 +2590,35 @@ mod tests {
         let resumed = svc2.dispatch_action(Action::TransportToggle)?;
         assert_eq!(resumed.pass_index, 1);
         assert_eq!(resumed.text_view, el_repeat::TextView::HideText);
+        Ok(())
+    }
+
+    #[test]
+    fn seg_002_review_is_read_only_and_respects_thresholds(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempdir()?;
+        let path = dir.path().join("review.wav");
+        let mut pcm = vec![0.5; 16_000 * 15];
+        pcm[16_000..32_000].fill(0.0);
+        write_16k_wav(&path, &pcm)?;
+        fs::write(
+            path.with_extension("lrc"),
+            "[00:00.00]A\n[00:00.80]B\n[00:02.00]C\n",
+        )?;
+        let mut svc = AppService::new_in_memory(dir.path().join("data"))?;
+        let ws = svc.open_media(&path, true)?;
+        assert_eq!(
+            svc.review_segments(1200)?,
+            vec![
+                (ws.segments[0].id.clone(), "short".to_owned()),
+                (ws.segments[2].id.clone(), "long".to_owned())
+            ]
+        );
+        assert_eq!(svc.review_segments(800)?.len(), 1);
+        let pauses = svc.pause_centers(2000, 400)?;
+        assert_eq!(pauses.len(), 1);
+        assert!(pauses[0].abs_diff(1500) <= 16);
+        assert_eq!(svc.undo_segment_edit()?.len(), 3);
         Ok(())
     }
 

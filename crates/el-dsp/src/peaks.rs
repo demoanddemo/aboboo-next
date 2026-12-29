@@ -160,3 +160,57 @@ pub fn extract_level_bytes(file_bytes: &[u8], level_idx: usize) -> Option<&[u8]>
     }
     None
 }
+
+/// SEG-022: internal quiet runs from level-zero peak pairs, in integer milliseconds.
+/// Both channels must be below the threshold. Ignore leading and trailing padding.
+pub fn pause_centers(
+    level: &[u8],
+    sample_rate: u32,
+    threshold: u16,
+    min_pause_ms: u32,
+) -> Vec<u32> {
+    if sample_rate == 0 {
+        return Vec::new();
+    }
+    let mut centers = Vec::new();
+    let mut after_voice: Option<u64> = None;
+    let scale = u64::try_from(PEAK_LEVELS[0]).unwrap_or(256) * 1000;
+    let sr = u64::from(sample_rate);
+    for (i, bin) in level.as_chunks::<4>().0.iter().enumerate() {
+        let min = i16::from_le_bytes([bin[0], bin[1]]);
+        let max = i16::from_le_bytes([bin[2], bin[3]]);
+        if min.unsigned_abs().max(max.unsigned_abs()) < threshold {
+            continue;
+        }
+        let end = u64::try_from(i).unwrap_or(0);
+        if let Some(start) = after_voice {
+            if (end - start) * scale >= u64::from(min_pause_ms.max(1)) * sr {
+                if let Ok(ms) = u32::try_from(((start + end) * scale + sr) / (2 * sr)) {
+                    centers.push(ms);
+                }
+            }
+        }
+        after_voice = Some(end + 1);
+    }
+    centers
+}
+
+#[cfg(test)]
+mod pause_tests {
+    use super::*;
+
+    #[test]
+    fn seg_022_only_internal_pauses_above_minimum_have_snap_points() {
+        // One 256-frame bin is 10ms at 25.6 kHz.
+        let bins = [0_i16, 0, 0, i16::MIN, 0, 0, 0, 2000, 0, 0, 3000, 0, 0, 0];
+        let bytes: Vec<_> = bins
+            .iter()
+            .flat_map(|v| [*v, *v])
+            .flat_map(i16::to_le_bytes)
+            .collect();
+        assert_eq!(pause_centers(&bytes, 25600, 2000, 30), vec![55]);
+        assert_eq!(pause_centers(&bytes, 25600, 2000, 20), vec![55, 90]);
+        assert_eq!(pause_centers(&bytes, 25600, 2000, 31).len(), 0);
+        assert_eq!(pause_centers(&bytes, 0, 2000, 20).len(), 0);
+    }
+}

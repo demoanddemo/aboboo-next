@@ -13,6 +13,18 @@
     "library": "资料库与词汇",
     "settings": "设置与关于"
   },
+  "review": {
+    "menu": "波形操作",
+    "play": "定位播放",
+    "mark": "加入播放标记",
+    "unmark": "取消播放标记",
+    "split": "在此切分",
+    "short": "偏短",
+    "long": "偏长",
+    "next": "下一条待检查 · {{count}}",
+    "criteria": "短于 {{ms}}ms 或长于 12 秒。点击定位，暂停跟随播放。",
+    "gestures": "左键拖选复读 · 拖动边界吸附静音，按 Alt 跳过 · 右键切换标记 · Shift + 右键打开菜单 · Shift + 单击切分 · Alt + W 切换视图"
+  },
   "subtitleEditor": {
     "title": "编辑字幕",
     "open": "双击编辑原文和译文",

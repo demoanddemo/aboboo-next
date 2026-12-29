@@ -4,6 +4,7 @@ export interface WaveformSegment {
   endMs: number;
   selected: boolean;
   highlighted?: boolean;
+  review?: "short" | "long" | undefined;
 }
 
 export interface WaveformRegion {
@@ -46,6 +47,8 @@ export interface WaveformProps {
   heightPx?: number;
   waveStyle?: WaveformStyle;
   showSegmentBounds?: boolean;
+  pauses?: readonly number[];
+  onEditMenu?: (ms: number, x: number, y: number) => void;
   onNavigate?: (factor: number, anchor: number, pan: number) => void;
   onSegmentClick?: (event: SegmentClickEvent) => void;
   detail?: boolean;
