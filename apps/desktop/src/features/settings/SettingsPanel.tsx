@@ -1,3 +1,4 @@
+import regexLicense from "./regex-license.json";
 import { version } from "../../../package.json";
 import {
   detectConflicts,
@@ -214,6 +215,15 @@ export function SettingsPanel({ bindings, onChangeBindings }: SettingsPanelProps
               </tr>
             </thead>
             <tbody className="divide-y divide-zinc-800/70">
+              <tr>
+                <td className="px-3 py-1.5">regex 1.13.2</td>
+                <td className="px-3 py-1.5 text-emerald-400">
+                  <details><summary className="cursor-pointer">MIT</summary>
+                    <pre className="whitespace-pre-wrap text-xs">{regexLicense.join("\n")}</pre>
+                  </details>
+                </td>
+                <td className="px-3 py-1.5">{t("search.title")}</td>
+              </tr>
               {THIRD_PARTY_LICENSES.map((item) => (
                 <tr key={item.name}>
                   <td className="px-3 py-1.5 font-medium text-zinc-200">{item.name}</td>

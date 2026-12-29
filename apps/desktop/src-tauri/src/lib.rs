@@ -527,6 +527,25 @@ fn poll_playback(state: State<'_, ManagedApp>) -> Result<Option<PlaybackViewDto>
 }
 
 #[tauri::command]
+fn search_subtitles(
+    state: State<'_, ManagedApp>,
+    query: String,
+    replacement: String,
+    column: String,
+    pattern: bool,
+    expected: Option<Vec<(String, String, String)>>,
+) -> Result<Vec<SegmentViewDto>, AppError> {
+    let result = lock_app(&state)?.search_subtitles(
+        &query,
+        &replacement,
+        &column,
+        pattern,
+        expected.as_deref(),
+    )?;
+    Ok(result.into_iter().map(seg_dto_to_view).collect())
+}
+
+#[tauri::command]
 fn edit_subtitle(
     state: State<'_, ManagedApp>,
     segment_id: String,
@@ -1537,6 +1556,7 @@ fn build_specta() -> Builder<tauri::Wry> {
         set_repeat_plan,
         set_repeat_loops,
         poll_playback,
+        search_subtitles,
         edit_subtitle,
         split_segment_at,
         merge_next_segment,

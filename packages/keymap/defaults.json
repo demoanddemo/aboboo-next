@@ -25,6 +25,8 @@
     { "id": "seek.fwd", "keys": ["ArrowRight"], "inInput": false }
   ],
   "segmentEdit": [
+    { "id": "subtitle.find", "keys": ["Mod+F"], "inInput": false },
+    { "id": "subtitle.replace", "keys": ["Mod+H"], "inInput": false },
     { "id": "segment.splitAtPlayhead", "keys": ["F5"], "inInput": false },
     { "id": "segment.mergePrev", "keys": ["F10", "Alt+["], "inInput": false },
     { "id": "segment.mergeNext", "keys": ["F11", "Alt+]"], "inInput": false },

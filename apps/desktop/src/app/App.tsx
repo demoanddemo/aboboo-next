@@ -1,7 +1,8 @@
+import { SubtitleSearch } from "../features/player/SubtitleSearch.js";
 import { SegmentMenu, useSegmentReview, type CutMenu } from "../features/player/SegmentReview.js";
 import { SubtitleEditor, type Column } from "../features/player/SubtitleEditor.js";
 import { RepeatControls } from "../features/player/RepeatControls.js";
-import { getDefaultBindings, type KeyBinding, resolveKeyEvent } from "@echoloop/keymap";
+import { formatKeyStroke, getDefaultBindings, type KeyBinding, resolveKeyEvent } from "@echoloop/keymap";
 import type { SegmentClickEvent, WaveformSegment, WaveformStyle } from "@echoloop/waveform";
 import { adjustView, nudge, page, timestamp, WaveformCanvas, type ViewRange } from "@echoloop/waveform";
 import { listen } from "@tauri-apps/api/event";
@@ -270,6 +271,7 @@ export function App() {
     return workspace.segments.find((s) => s.id === activeSegmentId) ?? null;
   }, [activeSegmentId, workspace]);
 
+  const [searchMode, setSearchMode] = useState<"find" | "replace" | null>(null);
   const [editor, setEditor] = useState<{index: number; column: Column} | null>(null);
   const editing = editor ? workspace?.segments[editor.index] : undefined;
   const navigateEditor = useCallback((index: number | null, column: Column) => {
@@ -280,16 +282,17 @@ export function App() {
   const activeRow = useRef<HTMLLIElement>(null);
   useEffect(() => {
     setEditor(null);
+    setSearchMode(null);
     return () => { window.clearTimeout(subtitleClick.current); };
   }, [workspace?.quickHash, activeTab]);
   // CWE-013: scroll only this list, leaving the player controls stationary.
   useEffect(() => {
     const list = subtitleList.current;
     const row = activeRow.current;
-    if (!follow || !list || !row || editor) return;
+    if (!follow || !list || !row || editor || searchMode) return;
     const offset = row.getBoundingClientRect().top - list.getBoundingClientRect().top;
     list.scrollTop += offset - (list.clientHeight - row.offsetHeight) / 2;
-  }, [activeSegmentId, follow, activeTab, editor, workspace?.quickHash]);
+  }, [activeSegmentId, follow, activeTab, editor, searchMode, workspace?.quickHash]);
 
   const deferSubtitleClick = (detail: number, action: () => void) => {
     window.clearTimeout(subtitleClick.current);
@@ -345,7 +348,9 @@ export function App() {
 
       if (hit.scope === "segmentEdit") {
         if (e.repeat && !hit.id.startsWith("segment.nudge")) return;
-        if (hit.id === "segment.splitAtPlayhead") edit(commands.splitSegmentAt(playheadMsRef.current));
+        if (hit.id === "subtitle.find") setSearchMode("find");
+        else if (hit.id === "subtitle.replace") setSearchMode("replace");
+        else if (hit.id === "segment.splitAtPlayhead") edit(commands.splitSegmentAt(playheadMsRef.current));
         else if (hit.id === "edit.undo") edit(commands.undoSegmentEdit());
         else if (hit.id === "edit.redo") edit(commands.redoSegmentEdit());
         else if (activeSegment) {
@@ -1870,6 +1875,9 @@ export function App() {
                   </span>
                 </h2>
                 <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                  <button type="button" className="el-btn el-btn-sm" onClick={() => { setSearchMode("find"); }}>
+                    {t("search.title")}
+                  </button>
                   <button type="button" className="el-btn el-btn-sm" onClick={nextIssue}
                     disabled={issues.size === 0} title={t("review.criteria", {ms: minSegmentMs})}>
                     {t("review.next", {count: issues.size})}
@@ -1920,6 +1928,10 @@ export function App() {
                   </button>
                 </div>
               </div>
+              {searchMode && (
+                <SubtitleSearch segments={workspace.segments} replace={searchMode === "replace"}
+                  onUpdate={updateSegments} onClose={() => { setSearchMode(null); }} locate={locateSegment} />
+              )}
               {editor && editing && (
                 <SubtitleEditor key={editing.id} segment={editing} index={editor.index}
                   count={workspace.segments.length} column={editor.column} onUpdate={updateSegments}
@@ -2254,7 +2266,7 @@ export function App() {
           }}
         >
           <div
-            className="w-full max-w-lg rounded-xl border border-zinc-700 bg-zinc-900 p-5 text-sm shadow-2xl"
+            className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-xl border border-zinc-700 bg-zinc-900 p-5 text-sm shadow-2xl"
             onClick={(e) => {
               e.stopPropagation();
             }}
@@ -2304,6 +2316,20 @@ export function App() {
                 <span>切分句段</span>
                 <span className="text-sky-400">Shift + 点击波形</span>
               </div>
+              <div className="flex justify-between border-b border-zinc-800/60 py-1">
+                <span>{t("review.menu")}</span>
+                <span className="text-sky-400">{t("review.menuGesture")}</span>
+              </div>
+              <div className="flex justify-between border-b border-zinc-800/60 py-1">
+                <span>{t("review.bypass")}</span>
+                <kbd>{isMac ? "Option" : "Alt"}</kbd>
+              </div>
+              {bindings.filter(b => b.id.startsWith("subtitle.") && b.keys.length > 0).map(b => (
+                <div key={b.id} className="flex justify-between border-b border-zinc-800/60 py-1">
+                  <span>{t(b.id === "subtitle.find" ? "search.title" : "search.replace")}</span>
+                  <kbd>{b.keys.map(key => formatKeyStroke(key, isMac)).join(" / ")}</kbd>
+                </div>
+              ))}
               <div className="flex justify-between py-1">
                 <span>打开 / 关闭本速查表</span>
                 <kbd className="rounded border border-zinc-700 bg-zinc-950 px-1.5 py-0.5 font-mono">?</kbd>

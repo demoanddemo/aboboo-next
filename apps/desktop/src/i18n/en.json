@@ -13,7 +13,26 @@
     "library": "Library & Vocab",
     "settings": "Settings & About"
   },
+  "search": {
+    "title": "Find and replace",
+    "pattern": "Regex",
+    "replace": "Replace",
+    "query": "Find text",
+    "column": "Search in",
+    "both": "Both languages",
+    "preview": "Preview",
+    "find": "Find",
+    "to": "Literal replacement, leave blank to delete matches",
+    "failed": "Check the pattern and preview again.",
+    "matches": "Matching sentences · {{count}}",
+    "locate": "Locate sentence",
+    "empty": "(empty)",
+    "close": "Close",
+    "apply": "Replace in {{count}} sentences"
+  },
   "review": {
+    "menuGesture": "Shift + right-click",
+    "bypass": "Hold while dragging to bypass silence snapping",
     "menu": "Waveform actions",
     "play": "Play here",
     "mark": "Mark for playback",

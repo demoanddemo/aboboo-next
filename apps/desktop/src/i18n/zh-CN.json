@@ -13,7 +13,26 @@
     "library": "资料库与词汇",
     "settings": "设置与关于"
   },
+  "search": {
+    "title": "查找与替换",
+    "pattern": "正则表达式",
+    "replace": "替换",
+    "query": "查找内容",
+    "column": "查找范围",
+    "both": "原文和译文",
+    "preview": "预览替换",
+    "find": "查找",
+    "to": "替换为文字，留空即删除匹配内容",
+    "failed": "操作失败，请检查表达式并重新预览。",
+    "matches": "找到 {{count}} 句",
+    "locate": "定位到此句",
+    "empty": "（空）",
+    "close": "关闭",
+    "apply": "确认替换 {{count}} 句"
+  },
   "review": {
+    "menuGesture": "Shift + 右键",
+    "bypass": "拖动时按住以跳过静音吸附",
     "menu": "波形操作",
     "play": "定位播放",
     "mark": "加入播放标记",

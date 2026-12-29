@@ -128,3 +128,11 @@ it("SEG-020 / SEG-025 resolves edit shortcuts outside text fields", () => {
     expect(resolveKeyEvent({...event, targetIsInput:true}, ["segmentEdit"], bindings, true)).toBeNull();
   }
 });
+
+it("CWE-011 and KEY-006 find subtitles but leave Cmd+H to macOS", () => {
+  const mac = {code: "KeyF", metaKey: true, ctrlKey: false, shiftKey: false, altKey: false};
+  expect(resolveKeyEvent(mac, ["segmentEdit"], getDefaultBindings(true), true)?.id).toBe("subtitle.find");
+  expect(resolveKeyEvent({...mac, code:"KeyH"}, ["segmentEdit"], getDefaultBindings(true), true)).toBeNull();
+  expect(resolveKeyEvent({...mac, code:"KeyH", metaKey:false, ctrlKey:true}, ["segmentEdit"],
+    getDefaultBindings(false), false)?.id).toBe("subtitle.replace");
+});

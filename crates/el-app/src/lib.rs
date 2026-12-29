@@ -6,6 +6,7 @@ pub mod m5;
 mod persistence;
 mod repeat_plans;
 pub mod speaking;
+mod subtitle_search;
 
 use el_dsp::{
     auto_segment, compute_peaks, downsample_to_16khz_mono, encode_peaks_file, SegmentationParams,
@@ -1809,17 +1810,18 @@ fn build_playback_snapshot(session: &ActiveSession) -> PlaybackSnapshot {
 }
 
 fn segments_to_dtos(list: &SegmentList) -> Vec<SegmentDto> {
-    list.as_slice()
-        .iter()
-        .map(|s| SegmentDto {
-            id: s.id.0.to_string(),
-            start_ms: s.start.0,
-            end_ms: s.end.0,
-            text: s.text.clone(),
-            translation: s.translation.clone(),
-            selected: s.selected,
-        })
-        .collect()
+    list.as_slice().iter().map(segment_dto).collect()
+}
+
+fn segment_dto(s: &Segment) -> SegmentDto {
+    SegmentDto {
+        id: s.id.0.to_string(),
+        start_ms: s.start.0,
+        end_ms: s.end.0,
+        text: s.text.clone(),
+        translation: s.translation.clone(),
+        selected: s.selected,
+    }
 }
 
 fn ensure_peaks_and_segments(
@@ -2243,24 +2245,38 @@ fn reanchor_after_edit(session: &mut ActiveSession) {
 }
 
 fn is_subtitle_edit(op: &EditOp) -> bool {
-    matches!((op.removed.as_slice(), op.inserted.as_slice()), ([a], [b])
-        if a.id == b.id && a.start == b.start && a.end == b.end
-            && (a.text != b.text || a.translation != b.translation)
-            && a.origin == b.origin && a.note == b.note && a.speaker == b.speaker
-            && a.check_text == b.check_text && a.selected == b.selected
-            && (a.words == b.words || b.words.is_empty()))
+    op.removed.len() == op.inserted.len()
+        && op.removed.iter().zip(&op.inserted).all(|(a, b)| {
+            a.id == b.id
+                && a.start == b.start
+                && a.end == b.end
+                && a.origin == b.origin
+                && a.note == b.note
+                && a.speaker == b.speaker
+                && a.check_text == b.check_text
+                && a.selected == b.selected
+                && (a.words == b.words
+                    || (a.text != b.text && (a.words.is_empty() || b.words.is_empty())))
+        })
 }
 
 // Marked-mode selection changes independently of subtitle history.
 fn apply_history(list: &SegmentList, op: &EditOp) -> Result<SegmentList, ModelError> {
     if is_subtitle_edit(op) {
-        let current = list
-            .as_slice()
-            .get(op.index)
-            .ok_or(ModelError::EditConflict)?;
         let mut adjusted = op.clone();
-        adjusted.removed[0].selected = current.selected;
-        adjusted.inserted[0].selected = current.selected;
+        for (offset, (before, after)) in adjusted
+            .removed
+            .iter_mut()
+            .zip(&mut adjusted.inserted)
+            .enumerate()
+        {
+            let current = list
+                .as_slice()
+                .get(op.index.saturating_add(offset))
+                .ok_or(ModelError::EditConflict)?;
+            before.selected = current.selected;
+            after.selected = current.selected;
+        }
         return list.apply(&adjusted);
     }
     list.apply(op)

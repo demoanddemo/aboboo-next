@@ -318,7 +318,7 @@ pub fn save_history(
     let tx = storage.conn_mut().transaction()?;
     let correction = history
         .and_then(|(_, op)| op)
-        .filter(|op| super::is_subtitle_edit(op));
+        .filter(|op| op.removed.len() == 1 && super::is_subtitle_edit(op));
     if let Some(op) = correction {
         let before = &op.removed[0];
         let after = &op.inserted[0];

@@ -1255,6 +1255,7 @@ dependencies = [
  "el-subtitle",
  "el-textkit",
  "hound",
+ "regex",
  "rusqlite",
  "serde",
  "serde_json",
