@@ -1,3 +1,4 @@
+import { version } from "../../../package.json";
 import {
   detectConflicts,
   eventToKeyStroke,
@@ -200,7 +201,7 @@ export function SettingsPanel({ bindings, onChangeBindings }: SettingsPanelProps
       <section className="flex flex-col gap-3 rounded-lg border border-zinc-800 bg-zinc-900/70 p-4">
         <div className="flex items-center justify-between">
           <h2 className="text-sm font-semibold text-zinc-200">{t("settings.aboutTitle")}</h2>
-          <span className="font-mono text-xs text-zinc-400">EchoLoop v0.1.0</span>
+          <span className="font-mono text-xs text-zinc-400">EchoLoop v{version}</span>
         </div>
         <p className="text-xs text-zinc-400">{t("settings.aboutDesc")}</p>
         <div className="overflow-x-auto rounded border border-zinc-800">
