@@ -1,3 +1,4 @@
+import { Download } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
@@ -23,6 +24,31 @@ export function LibraryPanel({ onOpenFromPlaylist }: LibraryPanelProps) {
   const [drillIdx, setDrillIdx] = useState(0);
   const [drillInput, setDrillInput] = useState("");
   const [drillResult, setDrillResult] = useState<boolean | null>(null);
+  const [exportNote, setExportNote] = useState<string | null>(null);
+
+  const downloadAnkiTsv = (filename: string, rows: [string, string, string][]): void => {
+    if (rows.length === 0) {
+      setExportNote("当前列表为空，无需导出");
+      return;
+    }
+    const clean = (s: string): string => s.replaceAll(/[\t\r\n]+/g, " ").trim();
+    const lines = [
+      "#separator:tab",
+      "#html:false",
+      "#columns:Front\tBack\tTags",
+      ...rows.map(([front, back, tag]) => `${clean(front)}\t${clean(back)}\t${clean(tag)}`),
+    ];
+    const blob = new Blob(["\uFEFF", lines.join("\n")], { type: "text/tab-separated-values;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+    setExportNote(`已导出 ${String(rows.length)} 张 Anki 卡片 (${filename})`);
+  };
   const [reviewStages, setReviewStages] = useState<Record<string, number>>(() => {
     try {
       const raw = window.localStorage.getItem("echoloop.hardReview");
@@ -85,6 +111,11 @@ export function LibraryPanel({ onOpenFromPlaylist }: LibraryPanelProps) {
 
   return (
     <div className="flex flex-col gap-4">
+      {exportNote !== null && (
+        <div className="rounded-lg border border-emerald-700/60 bg-emerald-950/30 px-3 py-2 text-xs text-emerald-300">
+          {exportNote}
+        </div>
+      )}
       <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
       <section className="rounded-lg border border-zinc-800 bg-zinc-900/70 p-4">
         <h2 className="mb-3 text-sm font-semibold text-zinc-200">{t("library.playlist")}</h2>
@@ -179,7 +210,41 @@ export function LibraryPanel({ onOpenFromPlaylist }: LibraryPanelProps) {
       </section>
 
       <section className="rounded-lg border border-zinc-800 bg-zinc-900/70 p-4">
-        <h2 className="mb-3 text-sm font-semibold text-zinc-200">{t("library.hardSentences")}</h2>
+        <div className="mb-3 flex items-center justify-between gap-2">
+          <h2 className="text-sm font-semibold text-zinc-200">{t("library.hardSentences")}</h2>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => {
+                downloadAnkiTsv(
+                  "echoloop-anki-vocab.tsv",
+                  vocab.map((v) => [v.word, v.contextJson || v.lemma, "echoloop::vocab"]),
+                );
+              }}
+              className="el-btn el-btn-sm"
+            >
+              <Download className="h-3.5 w-3.5" strokeWidth={1.85} />
+              导出词本 Anki
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                downloadAnkiTsv(
+                  "echoloop-anki-hard-sentences.tsv",
+                  hardSentences.map((h) => [
+                    h.snapshotText,
+                    `EchoLoop 难句复习 (间隔 ${String(REVIEW_INTERVALS[reviewStages[h.id] ?? 0] ?? 1)} 天)`,
+                    "echoloop::hard-sentence",
+                  ]),
+                );
+              }}
+              className="el-btn el-btn-sm el-btn-accent-soft"
+            >
+              <Download className="h-3.5 w-3.5" strokeWidth={1.85} />
+              导出难句 Anki
+            </button>
+          </div>
+        </div>
         <ul className="flex max-h-56 flex-col gap-1 overflow-y-auto text-xs">
           {hardSentences.map((h) => {
             const stageIdx = reviewStages[h.id] ?? 0;

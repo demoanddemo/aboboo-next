@@ -1,4 +1,4 @@
-import { CheckCircle2, Play, SkipBack, SkipForward } from "lucide-react";
+import { CheckCircle2, Lightbulb, Play, SkipBack, SkipForward, Star } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { commands, type DictationCheckDto, type SegmentViewDto } from "../../bindings.js";
@@ -16,6 +16,22 @@ interface DictationPanelProps {
 
 type DictationMode = "sentence" | "free";
 
+function buildHintText(text: string, level: 1 | 2 | 3): string {
+  if (level === 3) return text;
+  return text
+    .split(/(\s+)/)
+    .map((part) => {
+      if (part.trim().length === 0) return part;
+      const chars = Array.from(part);
+      if (chars.length <= 2) return level === 1 ? "_".repeat(chars.length) : part;
+      if (level === 1) {
+        return `${chars[0] ?? ""}${"_".repeat(chars.length - 1)}`;
+      }
+      return `${chars[0] ?? ""}${"_".repeat(chars.length - 2)}${chars[chars.length - 1] ?? ""}`;
+    })
+    .join("");
+}
+
 export function DictationPanel({
   activeSegment,
   segments,
@@ -28,10 +44,25 @@ export function DictationPanel({
 }: DictationPanelProps) {
   const { t } = useTranslation();
   const [mode, setMode] = useState<DictationMode>("sentence");
-  const [drafts, setDrafts] = useState<Record<string, string>>({});
-  const [freeInput, setFreeInput] = useState("");
+  const [drafts, setDrafts] = useState<Record<string, string>>(() => {
+    try {
+      const raw = window.localStorage.getItem("echoloop.dictation.drafts");
+      return raw !== null ? (JSON.parse(raw) as Record<string, string>) : {};
+    } catch {
+      return {};
+    }
+  });
+  const [freeInput, setFreeInput] = useState(() => {
+    try {
+      return window.localStorage.getItem("echoloop.dictation.free") ?? "";
+    } catch {
+      return "";
+    }
+  });
   const [liveCheck, setLiveCheck] = useState(true);
   const [showRef, setShowRef] = useState(false);
+  const [hintLevel, setHintLevel] = useState<0 | 1 | 2 | 3>(0);
+  const [starredMsg, setStarredMsg] = useState(false);
   const [result, setResult] = useState<DictationCheckDto | null>(null);
 
   const segId = activeSegment?.id ?? "";
@@ -43,7 +74,25 @@ export function DictationPanel({
 
   useEffect(() => {
     setResult(null);
+    setHintLevel(0);
+    setStarredMsg(false);
   }, [segId, mode]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem("echoloop.dictation.drafts", JSON.stringify(drafts));
+    } catch {
+      // ignore storage errors
+    }
+  }, [drafts]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem("echoloop.dictation.free", freeInput);
+    } catch {
+      // ignore storage errors
+    }
+  }, [freeInput]);
 
   useEffect(() => {
     if (!liveCheck || mode !== "sentence" || activeSegment === null) return;
@@ -148,32 +197,53 @@ export function DictationPanel({
       </div>
 
       {mode === "sentence" && (
-        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-zinc-400">
-          <div className="flex items-center gap-4">
-            <label className="flex cursor-pointer items-center gap-1.5">
-              <input
-                type="checkbox"
-                checked={liveCheck}
-                onChange={(e) => {
-                  setLiveCheck(e.target.checked);
-                }}
-              />
-              {t("dictation.liveCheck")}
-            </label>
-            <label className="flex cursor-pointer items-center gap-1.5">
-              <input
-                type="checkbox"
-                checked={showRef}
-                onChange={(e) => {
-                  setShowRef(e.target.checked);
-                }}
-              />
-              {t("dictation.showRef")}
-            </label>
+        <div className="flex flex-col gap-2 text-xs text-zinc-400">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-4">
+              <label className="flex cursor-pointer items-center gap-1.5">
+                <input
+                  type="checkbox"
+                  checked={liveCheck}
+                  onChange={(e) => {
+                    setLiveCheck(e.target.checked);
+                  }}
+                />
+                {t("dictation.liveCheck")}
+              </label>
+              <label className="flex cursor-pointer items-center gap-1.5">
+                <input
+                  type="checkbox"
+                  checked={showRef}
+                  onChange={(e) => {
+                    setShowRef(e.target.checked);
+                  }}
+                />
+                {t("dictation.showRef")}
+              </label>
+            </div>
+            <button
+              type="button"
+              title="逐级揭示提示 (Alt+H)"
+              onClick={() => {
+                setHintLevel((lvl) => (lvl >= 3 ? 0 : ((lvl + 1) as 0 | 1 | 2 | 3)));
+              }}
+              className={`el-btn el-btn-sm ${hintLevel > 0 ? "el-btn-amber" : ""}`}
+            >
+              <Lightbulb className="h-3.5 w-3.5" strokeWidth={1.85} />
+              {hintLevel === 0
+                ? "分级提示 (Alt+H)"
+                : hintLevel === 1
+                  ? "提示 1/3：首字母骨架"
+                  : hintLevel === 2
+                    ? "提示 2/3：首尾字母"
+                    : "提示 3/3：完整原文"}
+            </button>
           </div>
-          <span>
-            {activeSegment.text.length > 0 && showRef ? activeSegment.text : ""}
-          </span>
+          {(showRef || hintLevel > 0) && activeSegment.text.length > 0 && (
+            <div className="rounded-lg border border-amber-800/50 bg-amber-950/25 px-3 py-1.5 font-mono text-xs text-amber-300">
+              {showRef ? activeSegment.text : buildHintText(activeSegment.text, hintLevel as 1 | 2 | 3)}
+            </div>
+          )}
         </div>
       )}
 
@@ -192,6 +262,9 @@ export function DictationPanel({
           if (e.ctrlKey && e.key === "Enter") {
             e.preventDefault();
             handleCheck();
+          } else if (e.altKey && e.key.toLowerCase() === "h" && mode === "sentence") {
+            e.preventDefault();
+            setHintLevel((lvl) => (lvl >= 3 ? 0 : ((lvl + 1) as 0 | 1 | 2 | 3)));
           }
         }}
         placeholder={
@@ -200,7 +273,7 @@ export function DictationPanel({
         className="w-full rounded-md border border-zinc-700 bg-zinc-950 p-3 text-sm text-zinc-100 placeholder:text-zinc-500 focus:border-sky-500 focus:outline-none"
       />
 
-      <div className="flex items-center gap-3">
+      <div className="flex flex-wrap items-center gap-3">
         <button
           type="button"
           onClick={handleCheck}
@@ -209,9 +282,24 @@ export function DictationPanel({
           <CheckCircle2 className="h-4 w-4" strokeWidth={1.85} />
           {mode === "sentence" ? t("dictation.check") : t("dictation.checkFull")}
         </button>
+        {mode === "sentence" && (
+          <button
+            type="button"
+            onClick={() => {
+              void commands.starHardSentence(activeSegment.id, activeSegment.text).then(() => {
+                setStarredMsg(true);
+              });
+            }}
+            className="el-btn el-btn-amber h-9 px-3 text-xs"
+          >
+            <Star className="h-3.5 w-3.5" strokeWidth={1.85} />
+            {starredMsg ? "已加入难句库 ✓" : "加入难句库"}
+          </button>
+        )}
         {result !== null && (
           <span className="text-sm font-semibold text-emerald-400">
             {t("dictation.score", { score: result.score })}
+            {hintLevel > 0 ? "（已用提示）" : ""}
           </span>
         )}
       </div>
