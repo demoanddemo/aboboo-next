@@ -1074,6 +1074,101 @@ fn get_playlist_entries(
 }
 
 #[tauri::command]
+async fn pick_folder() -> Result<Option<String>, AppError> {
+    let picked = tauri::async_runtime::spawn_blocking(|| rfd::FileDialog::new().pick_folder())
+        .await
+        .map_err(|e| AppError {
+            code: "DIALOG_ERROR".to_string(),
+            message_key: "errors.dialog".to_string(),
+            detail: Some(e.to_string()),
+        })?;
+    Ok(picked.map(|p| p.to_string_lossy().into_owned()))
+}
+
+fn collect_media_in_dir(dir: &Path, depth: usize, out: &mut Vec<std::path::PathBuf>) {
+    if depth == 0 {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut paths: Vec<std::path::PathBuf> = entries
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .collect();
+    paths.sort();
+    for p in paths {
+        if p.is_dir() {
+            collect_media_in_dir(&p, depth - 1, out);
+        } else if p.is_file() {
+            let is_media = p
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(str::to_ascii_lowercase)
+                .is_some_and(|ext| {
+                    matches!(
+                        ext.as_str(),
+                        "mp3"
+                            | "wav"
+                            | "flac"
+                            | "aac"
+                            | "m4a"
+                            | "ogg"
+                            | "opus"
+                            | "mp4"
+                            | "mkv"
+                            | "webm"
+                            | "avi"
+                            | "mov"
+                            | "m4v"
+                    )
+                });
+            if is_media {
+                out.push(p);
+            }
+        }
+    }
+}
+
+#[tauri::command]
+fn sync_playlist_directory(
+    state: State<'_, ManagedApp>,
+    dir_path: String,
+) -> Result<Vec<PlaylistItemViewDto>, AppError> {
+    let root = Path::new(dir_path.trim());
+    if !root.is_dir() {
+        return Err(AppError {
+            code: "INVALID_DIR".to_string(),
+            message_key: "errors.generic".to_string(),
+            detail: Some(format!("目录不存在: {dir_path}")),
+        });
+    }
+    let mut found = Vec::new();
+    collect_media_in_dir(root, 4, &mut found);
+
+    let svc = lock_app(&state)?;
+    let existing: std::collections::HashSet<String> = list_playlist_items(svc.storage())?
+        .into_iter()
+        .map(|it| it.path.to_ascii_lowercase())
+        .collect();
+    for path in found {
+        let s = path.to_string_lossy().into_owned();
+        if !existing.contains(&s.to_ascii_lowercase()) {
+            let _ = add_playlist_item(svc.storage(), PlaylistKind::Media, &s, None)?;
+        }
+    }
+    let items = list_playlist_items(svc.storage())?;
+    Ok(items
+        .into_iter()
+        .map(|it| PlaylistItemViewDto {
+            id: it.id,
+            kind: format!("{:?}", it.kind),
+            path: it.path,
+        })
+        .collect())
+}
+
+#[tauri::command]
 fn add_vocab_entry(
     state: State<'_, ManagedApp>,
     word: String,
@@ -1251,6 +1346,7 @@ fn lookup_word(query: String, mode: String) -> Result<Vec<DictEntryDto>, AppErro
     let entries = match mode.as_str() {
         "prefix" => db.search_prefix(trimmed, 20),
         "contains" => db.search_contains(trimmed, 20),
+        "phonetic" => db.search_phonetic(trimmed, 20),
         _ => db.lookup(trimmed).map(|opt| opt.into_iter().collect()),
     }
     .map_err(|e| AppError {
@@ -1772,6 +1868,8 @@ fn build_specta() -> Builder<tauri::Wry> {
         get_bookmarks,
         add_playlist_entry,
         get_playlist_entries,
+        pick_folder,
+        sync_playlist_directory,
         add_vocab_entry,
         get_vocab_entries,
         star_hard_sentence,

@@ -244,6 +244,71 @@ impl DictDb {
         Ok(out)
     }
 
+    /// Phonetic / sound-alike lookup (`T-503`, `DIC §4`).
+    ///
+    /// Matches either IPA subsequence (`phonetic_ipa`) or English consonant-class skeleton
+    /// so learners can look up words by how they sound (e.g. `"nolij"` -> `"knowledge"`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DictError::Sqlite`] if the query fails.
+    pub fn search_phonetic(&self, query: &str, limit: usize) -> Result<Vec<DictEntry>, DictError> {
+        let q_ipa = normalize_ipa_subseq(query);
+        let q_skel = phonetic_skeleton(query);
+        if q_ipa.is_empty() && q_skel.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let mut stmt = self.conn.prepare(
+            "SELECT id, word, phonetic_ipa, definition_en, translation_zh, pos, frq_rank, bnc_rank, collins, oxford
+             FROM entry ORDER BY COALESCE(frq_rank, 999999) ASC LIMIT 4000",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            let frq: Option<i64> = r.get(6)?;
+            let bnc: Option<i64> = r.get(7)?;
+            let col: Option<i64> = r.get(8)?;
+            let ox: i64 = r.get(9)?;
+            Ok(DictEntry {
+                id: r.get(0)?,
+                word: r.get(1)?,
+                phonetic_ipa: r.get(2)?,
+                definition_en: r.get(3)?,
+                translation_zh: r.get(4)?,
+                pos: r.get(5)?,
+                frq_rank: frq.and_then(|v| u32::try_from(v).ok()),
+                bnc_rank: bnc.and_then(|v| u32::try_from(v).ok()),
+                collins: col.and_then(|v| u8::try_from(v).ok()),
+                oxford: ox != 0,
+            })
+        })?;
+
+        let mut scored: Vec<(u8, u32, DictEntry)> = Vec::new();
+        for row in rows {
+            let entry = row?;
+            let ipa_norm = normalize_ipa_subseq(&entry.phonetic_ipa);
+            let word_skel = phonetic_skeleton(&entry.word);
+            let ipa_skel = phonetic_skeleton(&entry.phonetic_ipa);
+
+            let rank = if !q_ipa.is_empty() && ipa_norm.contains(&q_ipa) {
+                0_u8
+            } else if !q_skel.is_empty() && (ipa_skel == q_skel || word_skel == q_skel) {
+                1_u8
+            } else if !q_ipa.is_empty() && is_subsequence(&q_ipa, &ipa_norm) {
+                2_u8
+            } else if q_skel.len() >= 2
+                && (is_subsequence(&q_skel, &ipa_skel) || is_subsequence(&q_skel, &word_skel))
+            {
+                3_u8
+            } else {
+                continue;
+            };
+            scored.push((rank, entry.frq_rank.unwrap_or(999_999), entry));
+        }
+
+        scored.sort_by_key(|(rank, frq, _)| (*rank, *frq));
+        Ok(scored.into_iter().take(limit).map(|(_, _, e)| e).collect())
+    }
+
     /// Returns whether `word` should be blanked in Word Dictation for `difficulty` (`0..=5`, `DCT-017`).
     ///
     /// # Errors
@@ -268,6 +333,58 @@ impl DictDb {
         };
         Ok(entry.frq_rank.is_some_and(|r| r <= max_rank))
     }
+}
+
+fn normalize_ipa_subseq(raw: &str) -> String {
+    raw.chars()
+        .filter(|c| !matches!(c, '/' | '[' | ']' | 'ˈ' | 'ˌ' | 'ː' | ':' | ' ' | '-' | '\'' | '.'))
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+fn phonetic_skeleton(raw: &str) -> String {
+    let lower = raw
+        .to_ascii_lowercase()
+        .replace("ph", "f")
+        .replace("kn", "n")
+        .replace("wr", "r")
+        .replace("gh", "")
+        .replace("ck", "k")
+        .replace("ch", "s")
+        .replace("sh", "s")
+        .replace("th", "t")
+        .replace("dg", "j");
+    let mut out = String::new();
+    let mut prev: Option<char> = None;
+    for ch in lower.chars() {
+        let mapped = match ch {
+            'p' | 'b' => 'p',
+            'f' | 'v' => 'f',
+            't' | 'd' | 'θ' | 'ð' => 't',
+            'k' | 'g' | 'c' | 'q' | 'x' => 'k',
+            's' | 'z' | 'ʃ' | 'ʒ' => 's',
+            'j' => 'j',
+            'm' | 'n' | 'ŋ' => 'n',
+            'l' | 'r' | 'ɹ' => 'l',
+            'w' => 'w',
+            _ => continue,
+        };
+        if prev != Some(mapped) {
+            out.push(mapped);
+            prev = Some(mapped);
+        }
+    }
+    out
+}
+
+fn is_subsequence(needle: &str, haystack: &str) -> bool {
+    let mut h = haystack.chars();
+    for nc in needle.chars() {
+        if !h.any(|hc| hc == nc) {
+            return false;
+        }
+    }
+    true
 }
 
 /// Initializes the `dict.db` schema (`DATA-MODEL §5`).
@@ -336,6 +453,42 @@ mod tests {
         // AT-DCT-006: difficulty 5, unknown proper noun `Zhangjiajie` -> auto-filled (false).
         assert!(!db.should_dictate_word("Zhangjiajie", 5)?);
         assert!(db.should_dictate_word("sat", 5)?);
+        Ok(())
+    }
+
+    #[test]
+    fn t_503_phonetic_search_matches_sound_alike_and_ipa() -> Result<(), DictError> {
+        let db = DictDb::open_in_memory()?;
+        db.insert_entry(&DictEntry {
+            id: 0,
+            word: "knowledge".to_string(),
+            phonetic_ipa: "/ˈnɒlɪdʒ/".to_string(),
+            definition_en: "information and skills".to_string(),
+            translation_zh: "知识".to_string(),
+            pos: "n.".to_string(),
+            frq_rank: Some(800),
+            bnc_rank: None,
+            collins: Some(5),
+            oxford: true,
+        })?;
+        db.insert_entry(&DictEntry {
+            id: 0,
+            word: "apple".to_string(),
+            phonetic_ipa: "/ˈæpəl/".to_string(),
+            definition_en: "fruit".to_string(),
+            translation_zh: "苹果".to_string(),
+            pos: "n.".to_string(),
+            frq_rank: Some(900),
+            bnc_rank: None,
+            collins: Some(4),
+            oxford: true,
+        })?;
+
+        let by_sound = db.search_phonetic("nolij", 10)?;
+        assert_eq!(by_sound.first().map(|e| e.word.as_str()), Some("knowledge"));
+
+        let by_ipa = db.search_phonetic("nɒl", 10)?;
+        assert_eq!(by_ipa.first().map(|e| e.word.as_str()), Some("knowledge"));
         Ok(())
     }
 }

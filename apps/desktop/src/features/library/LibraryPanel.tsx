@@ -1,4 +1,4 @@
-import { Download } from "lucide-react";
+import { Download, FolderSync, RefreshCw } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
@@ -25,6 +25,40 @@ export function LibraryPanel({ onOpenFromPlaylist }: LibraryPanelProps) {
   const [drillInput, setDrillInput] = useState("");
   const [drillResult, setDrillResult] = useState<boolean | null>(null);
   const [exportNote, setExportNote] = useState<string | null>(null);
+  const [syncDir, setSyncDir] = useState<string>(() => {
+    try {
+      return window.localStorage.getItem("echoloop.syncDir") ?? "";
+    } catch {
+      return "";
+    }
+  });
+  const [syncingDir, setSyncingDir] = useState(false);
+
+  const runSyncDir = (dir: string): void => {
+    const trimmed = dir.trim();
+    if (trimmed.length === 0) return;
+    setSyncingDir(true);
+    const prevCount = playlist.length;
+    void commands
+      .syncPlaylistDirectory(trimmed)
+      .then((list) => {
+        setPlaylist(list);
+        setSyncDir(trimmed);
+        try {
+          window.localStorage.setItem("echoloop.syncDir", trimmed);
+        } catch {
+          // ignore storage errors
+        }
+        const added = Math.max(0, list.length - prevCount);
+        setExportNote(`目录同步完成：新增 ${String(added)} 个媒体文件，共 ${String(list.length)} 项`);
+      })
+      .catch((err: unknown) => {
+        setExportNote(`目录同步失败：${err instanceof Error ? err.message : String(err)}`);
+      })
+      .finally(() => {
+        setSyncingDir(false);
+      });
+  };
 
   const downloadAnkiTsv = (filename: string, rows: [string, string, string][]): void => {
     if (rows.length === 0) {
@@ -118,7 +152,45 @@ export function LibraryPanel({ onOpenFromPlaylist }: LibraryPanelProps) {
       )}
       <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
       <section className="rounded-lg border border-zinc-800 bg-zinc-900/70 p-4">
-        <h2 className="mb-3 text-sm font-semibold text-zinc-200">{t("library.playlist")}</h2>
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <h2 className="text-sm font-semibold text-zinc-200">
+            {t("library.playlist")} ({playlist.length})
+          </h2>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              disabled={syncingDir}
+              onClick={() => {
+                void commands.pickFolder().then((picked) => {
+                  if (picked !== null) runSyncDir(picked);
+                });
+              }}
+              className="el-btn el-btn-sm el-btn-accent-soft"
+            >
+              <FolderSync className="h-3.5 w-3.5" strokeWidth={1.85} />
+              同步目录
+            </button>
+            {syncDir.length > 0 && (
+              <button
+                type="button"
+                disabled={syncingDir}
+                title={`重新扫描：${syncDir}`}
+                onClick={() => {
+                  runSyncDir(syncDir);
+                }}
+                className="el-btn el-btn-sm"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${syncingDir ? "animate-spin" : ""}`} strokeWidth={1.85} />
+                刷新
+              </button>
+            )}
+          </div>
+        </div>
+        {syncDir.length > 0 && (
+          <p className="mb-2 truncate text-[11px] text-zinc-500" title={syncDir}>
+            已绑定目录：{syncDir}
+          </p>
+        )}
         <ul className="flex max-h-56 flex-col gap-1 overflow-y-auto text-xs">
           {playlist.map((item) => (
             <li key={item.id}>

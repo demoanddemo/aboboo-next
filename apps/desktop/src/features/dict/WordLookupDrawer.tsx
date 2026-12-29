@@ -9,7 +9,9 @@ interface WordLookupDrawerProps {
   onQueryChange: (next: string) => void;
 }
 
-type SearchMode = "exact" | "prefix" | "contains";
+type SearchMode = "exact" | "prefix" | "contains" | "phonetic";
+
+const IPA_QUICK_KEYS = ["θ", "ð", "ʃ", "ʒ", "ŋ", "ə", "ɪ", "ɒ", "ʌ", "æ"] as const;
 
 export function WordLookupDrawer({
   query,
@@ -65,11 +67,15 @@ export function WordLookupDrawer({
             onChange={(e) => {
               onQueryChange(e.target.value);
             }}
-            placeholder={t("dict.placeholder")}
+            placeholder={
+              mode === "phonetic"
+                ? "输入听到的发音拼写或音标（如 nolij / nɒl）"
+                : t("dict.placeholder")
+            }
             className="rounded border border-zinc-700 bg-zinc-950 px-2.5 py-1 text-xs text-zinc-100 focus:border-sky-500 focus:outline-none"
           />
           <div className="flex items-center gap-1 rounded border border-zinc-800 bg-zinc-950 p-0.5 text-xs">
-            {(["exact", "prefix", "contains"] as const).map((m) => (
+            {(["exact", "prefix", "contains", "phonetic"] as const).map((m) => (
               <button
                 key={m}
                 type="button"
@@ -80,7 +86,7 @@ export function WordLookupDrawer({
                   mode === m ? "bg-sky-600 text-white" : "text-zinc-400 hover:text-zinc-200"
                 }`}
               >
-                {t(`dict.modes.${m}`)}
+                {m === "phonetic" ? "听音查字" : t(`dict.modes.${m}`)}
               </button>
             ))}
           </div>
@@ -107,6 +113,24 @@ export function WordLookupDrawer({
           </button>
         </div>
       </div>
+
+      {mode === "phonetic" && (
+        <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-zinc-400">
+          <span>快捷音标：</span>
+          {IPA_QUICK_KEYS.map((sym) => (
+            <button
+              key={sym}
+              type="button"
+              onClick={() => {
+                onQueryChange(`${query}${sym}`);
+              }}
+              className="rounded border border-zinc-700 bg-zinc-950 px-1.5 py-0.5 font-mono text-sky-300 hover:border-sky-500 hover:bg-zinc-800"
+            >
+              {sym}
+            </button>
+          ))}
+        </div>
+      )}
 
       {entries.length === 0 ? (
         <p className="text-xs text-zinc-400">{t("dict.emptyHint", { word: cleanWord })}</p>
