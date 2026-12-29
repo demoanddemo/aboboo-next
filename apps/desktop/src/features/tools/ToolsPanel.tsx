@@ -36,6 +36,7 @@ export function ToolsPanel({ activeSegment, hasWorkspace, onCoursewareOpened }: 
   const [mergeResult, setMergeResult] = useState<ExportSummaryDto | null>(null);
   const [cwTitle, setCwTitle] = useState("");
   const [cwStatus, setCwStatus] = useState<string | null>(null);
+  const [autoBuildingCw, setAutoBuildingCw] = useState(false);
   const [errMsg, setErrMsg] = useState<string | null>(null);
 
   useEffect(() => {
@@ -131,6 +132,30 @@ export function ToolsPanel({ activeSegment, hasWorkspace, onCoursewareOpened }: 
           setErrMsg(err instanceof Error ? err.message : String(err));
         });
     });
+  };
+
+  const handleAutoBuildCourseware = (): void => {
+    setErrMsg(null);
+    setAutoBuildingCw(true);
+    setCwStatus("正在调用 AI 转写并生成词级时间轴...");
+    void (async () => {
+      try {
+        const segs = await commands.transcribeMedia(null);
+        setCwStatus(`AI 转写完成（${String(segs.length)} 句），请选择 .ecw 保存路径...`);
+        const outEcw = await commands.pickSaveEcw();
+        if (outEcw === null) {
+          setCwStatus(`AI 转写已完成（${String(segs.length)} 句），已取消导出。`);
+          return;
+        }
+        const count = await commands.exportCourseware(outEcw, cwTitle || "AI 自动生成课件");
+        setCwStatus(`一键课件生成完成：已写入 ${String(count)} 句至 ${outEcw}`);
+      } catch (err: unknown) {
+        setErrMsg(err instanceof Error ? err.message : String(err));
+        setCwStatus(null);
+      } finally {
+        setAutoBuildingCw(false);
+      }
+    })();
   };
 
   const handleOpenCourseware = (): void => {
@@ -353,6 +378,14 @@ export function ToolsPanel({ activeSegment, hasWorkspace, onCoursewareOpened }: 
             placeholder={t("tools.cwTitlePlaceholder")}
             className="flex-1 rounded border border-zinc-700 bg-zinc-950 px-3 py-1.5 text-xs text-zinc-100 placeholder:text-zinc-500"
           />
+          <button
+            type="button"
+            disabled={!hasWorkspace || autoBuildingCw}
+            onClick={handleAutoBuildCourseware}
+            className="rounded bg-sky-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-sky-500 disabled:opacity-40"
+          >
+            {autoBuildingCw ? "AI 生成中..." : "AI 转写并一键生成 .ecw"}
+          </button>
           <button
             type="button"
             disabled={!hasWorkspace}

@@ -129,7 +129,8 @@ export function App() {
   });
   const [showShortcuts, setShowShortcuts] = useState(false);
   const [showSlideMode, setShowSlideMode] = useState(false);
-  const [waveformLayout, setWaveformLayout] = useState<"dual" | "zoomOnly" | "textFocus">("dual");
+  const [remoteMode, setRemoteMode] = useState(false);
+  const [waveformLayout, setWaveformLayout] = useState<"dual" | "zoomOnly" | "textFocus" | "article">("dual");
   const [showWaveSettings, setShowWaveSettings] = useState(false);
   const [follow, setFollow] = useState(true);
   const [detailHeight, setDetailHeight] = useState(140);
@@ -1059,6 +1060,7 @@ export function App() {
                         ["dual", "双波形"],
                         ["zoomOnly", "专注单句"],
                         ["textFocus", "大字精读"],
+                        ["article", "全文联动"],
                       ] as const
                     ).map(([modeKey, label]) => (
                       <button
@@ -1074,6 +1076,16 @@ export function App() {
                       </button>
                     ))}
                   </div>
+                  <button
+                    type="button"
+                    title="遥控精简浮窗模式"
+                    onClick={() => {
+                      setRemoteMode((v) => !v);
+                    }}
+                    className={`el-btn el-btn-sm ${remoteMode ? "el-btn-primary" : ""}`}
+                  >
+                    遥控
+                  </button>
                   <button
                     type="button"
                     title="沉浸式幻灯片模式 (Alt+S)"
@@ -1327,6 +1339,45 @@ export function App() {
                   </button>
                 )}
               </div>
+
+              {waveformLayout === "article" && (
+                <div className="mt-3 max-h-72 overflow-y-auto rounded-xl border border-zinc-800 bg-zinc-950/80 p-4 text-sm leading-relaxed text-zinc-200">
+                  <div className="mb-2 flex items-center justify-between text-xs text-zinc-400">
+                    <span>全文精读联动（单击句子跳转复读 · 双击单词查词）</span>
+                    <span>{workspace.segments.length} 句</span>
+                  </div>
+                  <p className="space-y-1">
+                    {workspace.segments.map((seg, idx) => {
+                      const isActive = seg.id === activeSegment?.id;
+                      const txt = seg.text.trim();
+                      if (txt.length === 0) return null;
+                      return (
+                        <span
+                          key={seg.id}
+                          onClick={() => {
+                            void commands
+                              .clickWaveform(seg.startMs ?? 0, "left", false, idx)
+                              .then(applyPlayback)
+                              .catch(reportEditError);
+                          }}
+                          onDoubleClick={() => {
+                            const sel = window.getSelection()?.toString().trim() ?? "";
+                            const clean = sel.replace(/^[^a-zA-Z0-9']+|[^a-zA-Z0-9']+$/g, "");
+                            if (clean.length > 0) setLookupQuery(clean);
+                          }}
+                          className={`mr-1.5 inline cursor-pointer rounded px-1 py-0.5 transition ${
+                            isActive
+                              ? "bg-sky-600/35 font-medium text-white ring-1 ring-sky-500/60"
+                              : "hover:bg-zinc-800/80"
+                          }`}
+                        >
+                          {txt}
+                        </span>
+                      );
+                    })}
+                  </p>
+                </div>
+              )}
 
               {waveformLayout === "textFocus" && activeSegment !== null && (
                 <div className="mt-3 rounded-xl border border-sky-800/50 bg-sky-950/25 px-4 py-3 text-base leading-relaxed text-zinc-100">
@@ -2352,6 +2403,89 @@ export function App() {
             </div>
           </div>
         </div>
+      )}
+      {remoteMode && workspace !== null && (
+        <aside
+          aria-label="遥控模式浮窗"
+          className="fixed right-5 bottom-5 z-50 flex items-center gap-1.5 rounded-full border border-sky-700/80 bg-zinc-950/95 px-3 py-2 text-xs text-zinc-100 shadow-2xl backdrop-blur"
+        >
+          <button
+            type="button"
+            title="上一句"
+            onClick={() => {
+              void runRepeatAction("segment.prev");
+            }}
+            className="rounded-full p-1.5 text-zinc-300 hover:bg-zinc-800"
+          >
+            <SkipBack className="h-4 w-4" />
+          </button>
+          <button
+            type="button"
+            title="播放 / 暂停"
+            onClick={() => {
+              void runRepeatAction("transport.toggle");
+            }}
+            className="rounded-full bg-sky-600 p-2 text-white hover:bg-sky-500"
+          >
+            {playback?.isPlaying ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4 fill-current" />}
+          </button>
+          <button
+            type="button"
+            title="重听当前句"
+            onClick={() => {
+              void runRepeatAction("segment.replay");
+            }}
+            className="rounded-full p-1.5 text-zinc-300 hover:bg-zinc-800"
+          >
+            <RotateCcw className="h-4 w-4" />
+          </button>
+          <button
+            type="button"
+            title="下一句"
+            onClick={() => {
+              void runRepeatAction("segment.next");
+            }}
+            className="rounded-full p-1.5 text-zinc-300 hover:bg-zinc-800"
+          >
+            <SkipForward className="h-4 w-4" />
+          </button>
+          <button
+            type="button"
+            title="循环切换倍速 (0.75x / 1.0x / 1.25x)"
+            onClick={() => {
+              const cur = playback?.rate ?? 1;
+              const next = cur < 0.9 ? 1.0 : cur < 1.15 ? 1.25 : 0.75;
+              void commands.setPlaybackRate(next).then((r) => {
+                setPlayback((p) => (p === null ? null : { ...p, rate: r ?? next }));
+              });
+            }}
+            className="rounded-full border border-zinc-700 px-2 py-1 font-mono text-[11px] text-sky-300 hover:bg-zinc-800"
+          >
+            {(playback?.rate ?? 1).toFixed(2)}x
+          </button>
+          {activeSegment !== null && (
+            <button
+              type="button"
+              title="收藏难句"
+              onClick={() => {
+                void commands.starHardSentence(activeSegment.id, activeSegment.text);
+              }}
+              className="rounded-full p-1.5 text-amber-400 hover:bg-zinc-800"
+            >
+              <Star className="h-4 w-4" />
+            </button>
+          )}
+          <button
+            type="button"
+            title="关闭遥控"
+            onClick={() => {
+              setRemoteMode(false);
+            }}
+            className="ml-1 rounded-full px-1.5 py-0.5 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200"
+          >
+            ×
+          </button>
+        </aside>
       )}
     </main>
   );
