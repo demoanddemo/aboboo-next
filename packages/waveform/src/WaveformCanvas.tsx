@@ -366,6 +366,10 @@ export function WaveformCanvas(props: WaveformProps) {
   const dragPreviewRef = useRef<{ fromMs: number; toMs: number } | null>(null);
   const boundaryPreviewRef = useRef<number | null>(null);
 
+  const auditionTimer = useRef<number | undefined>(undefined);
+  const modifiedPointer = useRef<number | null>(null);
+  useEffect(() => () => { window.clearTimeout(auditionTimer.current); }, [mediaHash, props.onAudition]);
+
   useNavigation(canvasRef, dragRef, props.onNavigate);
 
   const clientXToMs = (clientX: number): { ms: number; x: number; width: number } => {
@@ -382,6 +386,36 @@ export function WaveformCanvas(props: WaveformProps) {
 
   const handlePointerDown = (e: PointerEvent<HTMLCanvasElement>): void => {
     const { ms, x, width } = clientXToMs(e.clientX);
+    modifiedPointer.current = null;
+    if ((props.isMac ? e.metaKey : e.ctrlKey) && (e.button === 0 || e.button === 2)) {
+      modifiedPointer.current = e.pointerId;
+      if (e.button === 0 && (props.detail !== true || e.altKey)) {
+        onSplitRequest?.(ms);
+      } else if (props.detail === true) {
+        const index = segments.findIndex(seg => seg.highlighted);
+        const current = segments[index];
+        if (current) {
+          const edge = e.button === 0 ? "start" : "end";
+          const toMs = boundaryTime(segments, index, edge, ms, 0, durationMs);
+          onBoundaryDrag?.({ segmentId: current.id, edge, toMs, phase: "commit" });
+        }
+      } else if (e.altKey) {
+        const hit = segments.find(seg => seg.startMs <= ms && ms < seg.endMs);
+        if (hit) props.onMarkerEdit?.("delete", hit.id);
+      } else if (showSegmentBounds) {
+        for (const seg of segments) {
+          if (Math.abs(x - msToX(seg.startMs, viewStartMs, viewEndMs, width)) <= BOUNDARY_HIT_PX) {
+            props.onMarkerEdit?.("mergePrev", seg.id);
+            break;
+          }
+          if (Math.abs(x - msToX(seg.endMs, viewStartMs, viewEndMs, width)) <= BOUNDARY_HIT_PX) {
+            props.onMarkerEdit?.("mergeNext", seg.id);
+            break;
+          }
+        }
+      }
+      return;
+    }
     if (e.shiftKey && e.button === 0 && onSplitRequest !== undefined) {
       onSplitRequest(ms);
       return;
@@ -443,6 +477,10 @@ export function WaveformCanvas(props: WaveformProps) {
     }
     if (drag) dirty.current = true;
     if (drag?.kind === "boundary" && onBoundaryDrag !== undefined) {
+      if (props.onAudition && boundaryPreviewRef.current !== ms) {
+        window.clearTimeout(auditionTimer.current);
+        auditionTimer.current = window.setTimeout(() => { props.onAudition?.(ms); }, 100);
+      }
       boundaryPreviewRef.current = ms;
       onBoundaryDrag({ segmentId: drag.segmentId, edge: drag.edge, toMs: ms, phase: "move" });
     } else if (drag?.kind === "regionEdge") {
@@ -478,6 +516,11 @@ export function WaveformCanvas(props: WaveformProps) {
   };
 
   const handlePointerUp = (e: PointerEvent<HTMLCanvasElement>): void => {
+    window.clearTimeout(auditionTimer.current);
+    if (modifiedPointer.current === e.pointerId) {
+      modifiedPointer.current = null;
+      return;
+    }
     const { ms, x } = pointerTime(e.clientX);
     dirty.current = true;
     if (hover.current) hover.current.hidden = true;
@@ -542,6 +585,8 @@ export function WaveformCanvas(props: WaveformProps) {
           if (hover.current) hover.current.hidden = true;
         }}
         onPointerCancel={() => {
+          window.clearTimeout(auditionTimer.current);
+          modifiedPointer.current = null;
           dirty.current = true;
           if (hover.current) hover.current.hidden = true;
           dragRef.current = null;

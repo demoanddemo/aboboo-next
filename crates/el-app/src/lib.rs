@@ -360,7 +360,7 @@ impl AppService {
             duration_ms,
             segments,
             undo_stack: loaded.undo_stack,
-            redo_stack: Vec::new(),
+            redo_stack: loaded.redo_stack,
             repeat_state,
             toolbar_rate: resume_rate,
             toolbar_volume: resume_vol,
@@ -521,6 +521,53 @@ impl AppService {
         Ok(session.toolbar_volume)
     }
 
+    /// Reads or updates the SEG-024 preference.
+    ///
+    /// # Errors
+    /// Returns database errors.
+    pub fn boundary_audition(&self, enabled: Option<bool>) -> Result<bool, AppServiceError> {
+        let mut settings = self.storage.get_settings()?;
+        if let Some(value) = enabled {
+            settings.playback.boundary_audition = value;
+            self.storage.set_settings(&settings)?;
+        }
+        Ok(settings.playback.boundary_audition)
+    }
+
+    /// Queues a SEG-024 preview independently of the repeat machine.
+    ///
+    /// # Errors
+    /// Returns an error if no session is open or settings cannot be read.
+    pub fn preview_boundary(&mut self, at: Ms) -> Result<(), AppServiceError> {
+        if !self.boundary_audition(None)? {
+            return Ok(());
+        }
+        let session = self
+            .session
+            .as_mut()
+            .ok_or(AppServiceError::NoActiveSession)?;
+        if let Some(out) = session.output.as_mut() {
+            let _ = out.cmd_tx.push(TransportCmd::Audition {
+                center: at.to_frames(session.sample_rate).0,
+                volume: session.toolbar_volume,
+            });
+        }
+        Ok(())
+    }
+
+    /// Removes a sentence marker via the SEG-020 undo log.
+    ///
+    /// # Errors
+    /// Returns errors for missing segments or failed persistence.
+    pub fn delete_segment(&mut self, segment_id: &str) -> Result<Vec<SegmentDto>, AppServiceError> {
+        let session = self
+            .session
+            .as_mut()
+            .ok_or(AppServiceError::NoActiveSession)?;
+        let (next, op) = session.segments.delete(parse_segment_id(segment_id)?)?;
+        commit_segment_edit(&mut self.storage, session, next, op)
+    }
+
     /// Splits the segment containing `at_ms` (`F5` / `Mod+Click`, `T-203`).
     ///
     /// # Errors
@@ -632,15 +679,18 @@ impl AppService {
             .session
             .as_mut()
             .ok_or(AppServiceError::NoActiveSession)?;
-        if let Some(op) = session.undo_stack.pop() {
-            let next_list = session.segments.undo(&op)?;
-            session.redo_stack.push(op);
-            session.segments = next_list;
-            persistence::save_segments(
+        if let Some(op) = session.undo_stack.last() {
+            let next_list = session.segments.undo(op)?;
+            persistence::save_history(
                 &mut self.storage,
                 &session.workspace_id,
-                &session.segments,
+                &next_list,
+                Some((session.redo_stack.len() + 1, None)),
             )?;
+            if let Some(op) = session.undo_stack.pop() {
+                session.redo_stack.push(op);
+            }
+            session.segments = next_list;
             reanchor_after_edit(session);
         }
         Ok(segments_to_dtos(&session.segments))
@@ -874,15 +924,18 @@ impl AppService {
             .session
             .as_mut()
             .ok_or(AppServiceError::NoActiveSession)?;
-        if let Some(op) = session.redo_stack.pop() {
-            let next_list = session.segments.apply(&op)?;
-            session.undo_stack.push(op);
-            session.segments = next_list;
-            persistence::save_segments(
+        if let Some(op) = session.redo_stack.last() {
+            let next_list = session.segments.apply(op)?;
+            persistence::save_history(
                 &mut self.storage,
                 &session.workspace_id,
-                &session.segments,
+                &next_list,
+                Some((session.redo_stack.len() - 1, None)),
             )?;
+            if let Some(op) = session.redo_stack.pop() {
+                session.undo_stack.push(op);
+            }
+            session.segments = next_list;
             reanchor_after_edit(session);
         }
         Ok(segments_to_dtos(&session.segments))
@@ -2104,10 +2157,20 @@ fn commit_segment_edit(
     next_list: SegmentList,
     op: EditOp,
 ) -> Result<Vec<SegmentDto>, AppServiceError> {
-    persistence::save_segments(storage, &session.workspace_id, &next_list)?;
-    persistence::push_edit_log(storage, &session.workspace_id, &op)?;
+    if op.removed == op.inserted {
+        return Ok(segments_to_dtos(&session.segments));
+    }
+    persistence::save_history(
+        storage,
+        &session.workspace_id,
+        &next_list,
+        Some((session.redo_stack.len(), Some(&op))),
+    )?;
     session.segments = next_list;
     session.undo_stack.push(op);
+    if session.undo_stack.len() > 200 {
+        session.undo_stack.remove(0);
+    }
     session.redo_stack.clear();
     reanchor_after_edit(session);
     Ok(segments_to_dtos(&session.segments))
@@ -2449,6 +2512,22 @@ mod tests {
 
         let after_redo = svc.redo_segment_edit()?;
         assert_eq!(after_redo.len(), 2);
+        let reopened = svc.open_media(&wav_path, true)?;
+        assert_eq!(reopened.segments.len(), 2);
+        assert_eq!(svc.redo_segment_edit()?.len(), 1);
+        assert_eq!(svc.undo_segment_edit()?.len(), 2);
+        svc.open_media(&wav_path, true)?;
+        assert_eq!(svc.undo_segment_edit()?.len(), 1);
+        assert!(svc.boundary_audition(None)?);
+        assert!(!svc.boundary_audition(Some(false))?);
+        assert!(!svc.boundary_audition(None)?);
+        svc.preview_boundary(Ms(50))?;
+        let single = svc.open_media(&wav_path, true)?;
+        let id = &single.segments[0].id;
+        assert_eq!(svc.delete_segment(id)?.len(), 0);
+        assert_eq!(svc.open_media(&wav_path, true)?.segments.len(), 0);
+        assert_eq!(svc.redo_segment_edit()?.len(), 0);
+        assert_eq!(svc.undo_segment_edit()?.len(), 1);
         Ok(())
     }
 

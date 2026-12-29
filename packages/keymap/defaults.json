@@ -23,5 +23,16 @@
     { "id": "seek.regionStart", "keys": ["Home"], "inInput": false },
     { "id": "seek.back", "keys": ["ArrowLeft"], "inInput": false },
     { "id": "seek.fwd", "keys": ["ArrowRight"], "inInput": false }
+  ],
+  "segmentEdit": [
+    { "id": "segment.splitAtPlayhead", "keys": ["F5"], "inInput": false },
+    { "id": "segment.mergePrev", "keys": ["F10", "Alt+["], "inInput": false },
+    { "id": "segment.mergeNext", "keys": ["F11", "Alt+]"], "inInput": false },
+    { "id": "edit.undo", "keys": ["Mod+Z"], "inInput": false },
+    { "id": "edit.redo", "keys": ["Mod+Shift+Z", "Mod+Y"], "inInput": false },
+    { "id": "segment.nudgeStartBack", "keys": ["Alt+ArrowLeft"], "inInput": false },
+    { "id": "segment.nudgeStartForward", "keys": ["Alt+ArrowRight"], "inInput": false },
+    { "id": "segment.nudgeEndBack", "keys": ["Alt+Shift+ArrowLeft"], "inInput": false },
+    { "id": "segment.nudgeEndForward", "keys": ["Alt+Shift+ArrowRight"], "inInput": false }
   ]
 }

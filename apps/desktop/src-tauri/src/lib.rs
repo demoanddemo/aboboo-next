@@ -538,6 +538,39 @@ fn split_segment_at(
 }
 
 #[tauri::command]
+fn boundary_audition(
+    state: State<'_, ManagedApp>,
+    enabled: Option<bool>,
+) -> Result<bool, AppError> {
+    Ok(lock_app(&state)?.boundary_audition(enabled)?)
+}
+
+#[tauri::command]
+fn preview_boundary(state: State<'_, ManagedApp>, at_ms: u32) -> Result<(), AppError> {
+    Ok(lock_app(&state)?.preview_boundary(Ms(i64::from(at_ms)))?)
+}
+
+#[tauri::command]
+fn merge_prev_segment(
+    state: State<'_, ManagedApp>,
+    segment_id: String,
+) -> Result<Vec<SegmentViewDto>, AppError> {
+    let mut svc = lock_app(&state)?;
+    let segs = svc.merge_prev_segment(&segment_id)?;
+    Ok(segs.into_iter().map(seg_dto_to_view).collect())
+}
+
+#[tauri::command]
+fn delete_segment(
+    state: State<'_, ManagedApp>,
+    segment_id: String,
+) -> Result<Vec<SegmentViewDto>, AppError> {
+    let mut svc = lock_app(&state)?;
+    let segs = svc.delete_segment(&segment_id)?;
+    Ok(segs.into_iter().map(seg_dto_to_view).collect())
+}
+
+#[tauri::command]
 fn merge_next_segment(
     state: State<'_, ManagedApp>,
     segment_id: String,
@@ -1470,6 +1503,10 @@ fn build_specta() -> Builder<tauri::Wry> {
         poll_playback,
         split_segment_at,
         merge_next_segment,
+        merge_prev_segment,
+        delete_segment,
+        boundary_audition,
+        preview_boundary,
         move_segment_boundary,
         shift_all_segments,
         undo_segment_edit,

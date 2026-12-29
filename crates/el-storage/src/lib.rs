@@ -101,6 +101,7 @@ mod tests {
         assert_eq!(loaded.general.theme, "system");
         assert!(loaded.general.auto_resume);
         assert_eq!(loaded.playback.edge_fade_ms, 8);
+        assert!(loaded.playback.boundary_audition);
         assert_eq!(loaded.subtitle.font_size_px, 18);
 
         let mut updated = loaded;

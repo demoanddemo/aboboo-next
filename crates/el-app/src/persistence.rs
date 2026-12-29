@@ -28,6 +28,7 @@ pub struct LoadedWorkspace {
     pub segments: Option<SegmentList>,
     pub resume: Option<PlaybackResume>,
     pub undo_stack: Vec<EditOp>,
+    pub redo_stack: Vec<EditOp>,
 }
 
 fn now_epoch_secs() -> i64 {
@@ -99,18 +100,41 @@ pub fn load_or_create_workspace(
             segments: None,
             resume: None,
             undo_stack: Vec::new(),
+            redo_stack: Vec::new(),
         });
     };
 
-    let segments = load_segments(storage, &workspace_id, duration_ms)?;
     let resume = load_playback_resume(storage, &workspace_id)?;
-    let undo_stack = load_edit_logs(storage, &workspace_id)?;
+    let mut undo_stack = load_edit_logs(storage, &workspace_id)?;
+    let count: usize = storage.get_setting(&format!("segment.redo.{workspace_id}"))?;
+    let mut redo_stack = undo_stack.split_off(undo_stack.len().saturating_sub(count));
+    redo_stack.reverse();
+    // The segment table omits lineage and stores only a check_text flag.
+    // Recover these from the nearest edit without replacing current text or timing.
+    let mut metadata = HashMap::new();
+    for op in &redo_stack {
+        for seg in &op.removed {
+            metadata.insert(seg.id, seg);
+        }
+    }
+    for op in &undo_stack {
+        for seg in &op.inserted {
+            metadata.insert(seg.id, seg);
+        }
+    }
+    let segments = load_segments(storage, &workspace_id, duration_ms, &metadata)?;
+    let segments = if segments.is_none() && (!undo_stack.is_empty() || !redo_stack.is_empty()) {
+        Some(SegmentList::empty(duration_ms)?)
+    } else {
+        segments
+    };
 
     Ok(LoadedWorkspace {
         workspace_id,
         segments,
         resume,
         undo_stack,
+        redo_stack,
     })
 }
 
@@ -118,6 +142,7 @@ fn load_segments(
     storage: &Storage,
     workspace_id: &str,
     duration_ms: Ms,
+    metadata: &HashMap<SegmentId, &Segment>,
 ) -> Result<Option<SegmentList>, AppServiceError> {
     let mut stmt = storage.conn().prepare(
         "SELECT id, start_ms, end_ms, text, translation, note, speaker, selected, check_text, needs_text
@@ -209,6 +234,12 @@ fn load_segments(
         }
     }
     for seg in &mut segs {
+        if let Some(snapshot) = metadata.get(&seg.id) {
+            seg.origin.clone_from(&snapshot.origin);
+            if seg.check_text.is_some() && snapshot.check_text.is_some() {
+                seg.check_text.clone_from(&snapshot.check_text);
+            }
+        }
         if let Some(words) = by_seg.remove(&seg.id.0.to_string()) {
             seg.words = words;
         }
@@ -250,6 +281,16 @@ pub fn save_segments(
     storage: &mut Storage,
     workspace_id: &str,
     segments: &SegmentList,
+) -> Result<(), AppServiceError> {
+    save_history(storage, workspace_id, segments, None)
+}
+
+// SEG-020: the snapshot and edit cursor must either both commit or both roll back.
+pub fn save_history(
+    storage: &mut Storage,
+    workspace_id: &str,
+    segments: &SegmentList,
+    history: Option<(usize, Option<&EditOp>)>,
 ) -> Result<(), AppServiceError> {
     let tx = storage.conn_mut().transaction()?;
     tx.execute(
@@ -294,6 +335,19 @@ pub fn save_segments(
                 ])?;
             }
         }
+    }
+    if let Some((redo_count, edit)) = history {
+        let count = if let Some(op) = edit {
+            tx.execute("DELETE FROM segment_edit_log WHERE id IN (SELECT id FROM segment_edit_log WHERE workspace_id = ?1 ORDER BY id DESC LIMIT ?2)", params![workspace_id, redo_count])?;
+            push_edit_log(&tx, workspace_id, op)?;
+            0
+        } else {
+            redo_count
+        };
+        tx.execute(
+            "INSERT OR REPLACE INTO setting (key, value_json) VALUES (?1, ?2)",
+            params![format!("segment.redo.{workspace_id}"), count.to_string()],
+        )?;
     }
     tx.commit()?;
     Ok(())
@@ -369,19 +423,19 @@ pub fn save_playback_state(
     Ok(())
 }
 
-pub fn push_edit_log(
-    storage: &Storage,
+fn push_edit_log(
+    tx: &rusqlite::Transaction,
     workspace_id: &str,
     op: &EditOp,
 ) -> Result<(), AppServiceError> {
     let op_json =
         serde_json::to_string(op).map_err(|e| AppServiceError::Io(std::io::Error::other(e)))?;
     let now = now_epoch_secs();
-    storage.conn().execute(
+    tx.execute(
         "INSERT INTO segment_edit_log (workspace_id, op_json, created_at) VALUES (?1, ?2, ?3)",
         params![workspace_id, op_json, now],
     )?;
-    storage.conn().execute(
+    tx.execute(
         "DELETE FROM segment_edit_log WHERE workspace_id = ?1 AND id NOT IN (
             SELECT id FROM segment_edit_log WHERE workspace_id = ?1 ORDER BY id DESC LIMIT ?2
         )",

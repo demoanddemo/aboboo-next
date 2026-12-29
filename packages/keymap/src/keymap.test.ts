@@ -109,3 +109,22 @@ describe("@echoloop/keymap", () => {
     expect(isReservedSystemCombo(parseKeyCombo("Mod+Q"), true)).toBe(true);
   });
 });
+
+it("SEG-020 / SEG-025 resolves edit shortcuts outside text fields", () => {
+  const bindings = getDefaultBindings();
+  const base = { ctrlKey: false, metaKey: false, altKey: false, shiftKey: false };
+  for (const [code, mods, id] of [
+    ["F5", {}, "segment.splitAtPlayhead"],
+    ["F10", {}, "segment.mergePrev"],
+    ["F11", {}, "segment.mergeNext"],
+    ["KeyZ", {metaKey: true}, "edit.undo"],
+    ["KeyZ", {metaKey: true, shiftKey: true}, "edit.redo"],
+    ["KeyY", {metaKey: true}, "edit.redo"],
+    ["ArrowLeft", {altKey: true}, "segment.nudgeStartBack"],
+    ["ArrowRight", {altKey: true, shiftKey: true}, "segment.nudgeEndForward"],
+  ] as const) {
+    const event = {...base, ...mods, code};
+    expect(resolveKeyEvent(event, ["segmentEdit"], bindings, true)?.id).toBe(id);
+    expect(resolveKeyEvent({...event, targetIsInput:true}, ["segmentEdit"], bindings, true)).toBeNull();
+  }
+});

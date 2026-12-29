@@ -105,6 +105,13 @@ pub enum TransportCmd {
         /// Command token echoed in [`TransportEvent::RangeFinished`].
         token: u64,
     },
+    /// SEG-024: audition 300 ms without changing the active repeat range.
+    Audition {
+        /// Boundary in source frames.
+        center: u64,
+        /// User volume.
+        volume: f32,
+    },
     /// Pause playback.
     Pause,
     /// Resume paused playback.
@@ -141,6 +148,14 @@ pub struct TransportTelemetry {
     pub is_playing: AtomicBool,
 }
 
+struct Audition {
+    start: u64,
+    end: u64,
+    // Source position relative to start, in units of 1/device_sample_rate frames.
+    phase: u64,
+    volume: f32,
+}
+
 /// Zero-allocation audio callback kernel (`CODING-RUST §4`).
 pub struct RenderKernel {
     source: Arc<dyn PcmSource>,
@@ -161,6 +176,7 @@ pub struct RenderKernel {
     rate: f32,
     volume: f32,
     fade_frames: u64,
+    audition: Option<Audition>,
 }
 
 impl RenderKernel {
@@ -200,6 +216,7 @@ impl RenderKernel {
             rate: 1.0,
             volume: 1.0,
             fade_frames,
+            audition: None,
         }
     }
 
@@ -208,6 +225,10 @@ impl RenderKernel {
         self.drain_commands();
 
         out.fill(0.0);
+        if out_channels > 0 && self.audition.is_some() {
+            self.render_audition(out, out_channels);
+            return;
+        }
         if !self.playing || out_channels == 0 {
             self.telemetry.is_playing.store(false, Ordering::Relaxed);
             return;
@@ -497,9 +518,67 @@ impl RenderKernel {
             .store(self.cur_frame, Ordering::Relaxed);
     }
 
+    // TODO(Q-010): keep the main cursor, stretch buffers, telemetry and token intact.
+    fn render_audition(&mut self, out: &mut [f32], channels: usize) {
+        let Some(mut clip) = self.audition.take() else {
+            return;
+        };
+        let sr = u64::from(self.source.sample_rate().max(1));
+        let device = u64::from(self.device_sample_rate);
+        let src_ch = usize::from(self.source.channels().max(1));
+        let mut base = clip.start + clip.phase / device;
+        let mut read = 0;
+        for frame in out.chunks_exact_mut(channels) {
+            let pos = clip.start + clip.phase / device;
+            if pos >= clip.end {
+                return;
+            }
+            if pos - base >= read {
+                base = pos;
+                let count = usize::try_from(clip.end - pos)
+                    .unwrap_or(usize::MAX)
+                    .min(self.scratch_i16.len() / src_ch);
+                read = self
+                    .source
+                    .read_frames(pos, &mut self.scratch_i16[..count * src_ch])
+                    as u64;
+                if read == 0 {
+                    return;
+                }
+            }
+            let gain =
+                clip.volume * Self::fade(self.fade_frames, clip.start, clip.end, pos) / 32768.0;
+            let offset = usize::try_from(pos - base).unwrap_or(0) * src_ch;
+            for (c, sample) in frame.iter_mut().enumerate() {
+                *sample =
+                    soft_limit(f32::from(self.scratch_i16[offset + c.min(src_ch - 1)]) * gain);
+            }
+            clip.phase += sr;
+        }
+        if clip.phase / device < clip.end - clip.start {
+            self.audition = Some(clip);
+        }
+    }
+
     fn drain_commands(&mut self) {
         while let Ok(cmd) = self.cmd_rx.pop() {
+            if !matches!(cmd, TransportCmd::SetRate(_) | TransportCmd::SetVolume(_)) {
+                self.audition = None;
+            }
             match cmd {
+                TransportCmd::Audition { center, volume } => {
+                    let len = (u64::from(self.source.sample_rate()) * 300 / 1000)
+                        .min(self.source.total_frames());
+                    let start = center
+                        .saturating_sub(len / 2)
+                        .min(self.source.total_frames() - len);
+                    self.audition = Some(Audition {
+                        start,
+                        end: start + len,
+                        phase: 0,
+                        volume: volume.clamp(0.0, 2.0),
+                    });
+                }
                 TransportCmd::PlayRange {
                     from_frame,
                     to_frame,
@@ -570,17 +649,24 @@ impl RenderKernel {
     }
 
     fn edge_envelope(&self, abs_frame: u64) -> f32 {
-        if self.fade_frames == 0 {
+        Self::fade(
+            self.fade_frames,
+            self.range_start,
+            self.range_end,
+            abs_frame,
+        )
+    }
+
+    fn fade(fade_frames: u64, start: u64, end: u64, abs_frame: u64) -> f32 {
+        if fade_frames == 0 {
             return 1.0;
         }
-        let fade_len = self
-            .fade_frames
-            .min((self.range_end - self.range_start) / 2);
+        let fade_len = fade_frames.min(end.saturating_sub(start) / 2);
         if fade_len == 0 {
             return 1.0;
         }
-        let from_start = abs_frame.saturating_sub(self.range_start);
-        let to_end = self.range_end.saturating_sub(abs_frame);
+        let from_start = abs_frame.saturating_sub(start);
+        let to_end = end.saturating_sub(abs_frame);
         let min_dist = from_start.min(to_end);
         if min_dist >= fade_len {
             1.0
@@ -658,5 +744,54 @@ impl OfflineRenderer {
             events.push(ev);
         }
         events
+    }
+}
+
+#[cfg(test)]
+mod audition_tests {
+    use super::*;
+
+    #[test]
+    fn seg_024_preview_preserves_playhead_and_completion_token() {
+        let source = MemoryPcmSource::new(1000, 1, vec![8000; 1000]);
+        let mut player = OfflineRenderer::new(Arc::new(source), 32);
+        assert!(player.send(TransportCmd::PlayRange {
+            from_frame: 10,
+            to_frame: Some(110),
+            rate: 1.0,
+            volume: 1.0,
+            token: 42
+        }));
+        player.render(20, 10);
+        assert!(player.send(TransportCmd::Audition {
+            center: 980,
+            volume: 1.0
+        }));
+        let preview = player.render(300, 10);
+        assert!(preview[150] > 0.2);
+        assert!(preview[298] > 0.0);
+        assert_eq!(player.kernel.cur_frame, 30);
+        assert_eq!(player.drain_events(), Vec::<TransportEvent>::new());
+        player.render(80, 10);
+        assert_eq!(
+            player.drain_events(),
+            vec![TransportEvent::RangeFinished { token: 42 }]
+        );
+    }
+
+    #[test]
+    fn seg_024_short_clip_stays_paused_after_resampling() {
+        let source = MemoryPcmSource::new(1000, 1, vec![8000; 100]);
+        let mut player = OfflineRenderer::new(Arc::new(source), 32);
+        player.kernel.device_sample_rate = 2000;
+        assert!(player.send(TransportCmd::Audition {
+            center: 0,
+            volume: 1.0
+        }));
+        let preview = player.render(250, 10);
+        assert!(preview[195] > 0.0);
+        assert!(preview[200..].iter().all(|s| *s == 0.0));
+        assert_eq!(player.drain_events(), Vec::<TransportEvent>::new());
+        assert!(!player.kernel.playing);
     }
 }

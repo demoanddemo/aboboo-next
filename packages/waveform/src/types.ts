@@ -48,6 +48,10 @@ export interface WaveformProps {
   showSegmentBounds?: boolean;
   onNavigate?: (factor: number, anchor: number, pan: number) => void;
   onSegmentClick?: (event: SegmentClickEvent) => void;
+  detail?: boolean;
+  isMac?: boolean;
+  onMarkerEdit?: (action: "mergePrev" | "mergeNext" | "delete", segmentId: string) => void;
+  onAudition?: (atMs: number) => void;
   onSplitRequest?: (atMs: number) => void;
   onBoundaryDrag?: (event: BoundaryDragEvent) => void;
   onRegionDrag?: (event: RegionDragEvent) => void;

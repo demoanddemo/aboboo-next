@@ -185,7 +185,11 @@ export function App() {
       const saved = window.localStorage.getItem("echoloop.keymap");
       if (saved !== null) {
         const parsed = JSON.parse(saved) as KeyBinding[];
-        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          const added = getDefaultBindings().filter(binding => binding.scope === "segmentEdit" &&
+            !parsed.some(savedBinding => savedBinding.id === binding.id));
+          return [...parsed, ...added];
+        }
       }
     } catch {
       // ignore invalid storage
@@ -258,6 +262,29 @@ export function App() {
     [applyPlayback],
   );
 
+  const activeSegmentId = playback?.currentSegmentId ?? workspace?.currentSegmentId ?? null;
+  const activeSegment = useMemo(() => {
+    if (workspace === null || activeSegmentId === null) return null;
+    return workspace.segments.find((s) => s.id === activeSegmentId) ?? null;
+  }, [activeSegmentId, workspace]);
+
+  const [audition, setAudition] = useState(false);
+  const reportEditError = useCallback((err: unknown) => { setErrorMsg(formatIpcError(err)); }, []);
+  useEffect(() => {
+    void commands.boundaryAudition(null).then(setAudition).catch(reportEditError);
+  }, [reportEditError]);
+  const previewBoundary = useCallback((ms: number) => {
+    void commands.previewBoundary(ms).catch(reportEditError);
+  }, [reportEditError]);
+  const edit = useCallback((result: Promise<SegmentViewDto[]>) => {
+    void result.then(updateSegments).catch(reportEditError);
+  }, [reportEditError, updateSegments]);
+  const editMarker = useCallback((action: "mergePrev" | "mergeNext" | "delete", id: string) => {
+    if (action === "delete") edit(commands.deleteSegment(id));
+    else if (action === "mergePrev") edit(commands.mergePrevSegment(id));
+    else edit(commands.mergeNextSegment(id));
+  }, [edit]);
+
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent): void => {
       if (e.defaultPrevented || (e.code === "Escape" && (showSlideMode || showShortcuts || showWaveSettings))) return;
@@ -279,7 +306,8 @@ export function App() {
           isComposing: e.isComposing,
           targetIsInput,
         },
-        ["listen"],
+        activeTab === "listen" && workspace && !showShortcuts && !showSlideMode
+          ? ["listen", "segmentEdit"] : ["listen"],
         bindings,
         isMac,
       );
@@ -287,6 +315,23 @@ export function App() {
       if (hit === null) return;
       e.preventDefault();
 
+      if (hit.scope === "segmentEdit") {
+        if (e.repeat && !hit.id.startsWith("segment.nudge")) return;
+        if (hit.id === "segment.splitAtPlayhead") edit(commands.splitSegmentAt(playheadMsRef.current));
+        else if (hit.id === "edit.undo") edit(commands.undoSegmentEdit());
+        else if (hit.id === "edit.redo") edit(commands.redoSegmentEdit());
+        else if (activeSegment) {
+          if (hit.id === "segment.mergePrev") editMarker("mergePrev", activeSegment.id);
+          else if (hit.id === "segment.mergeNext") editMarker("mergeNext", activeSegment.id);
+          else if (hit.id.startsWith("segment.nudge")) {
+            const start = hit.id.startsWith("segment.nudgeStart");
+            const at = (start ? activeSegment.startMs : activeSegment.endMs) ?? 0;
+            const delta = hit.id.endsWith("Back") ? -10 : 10;
+            edit(commands.moveSegmentBoundary(activeSegment.id, start ? "start" : "end", at + delta));
+          }
+        }
+        return;
+      }
       if (
         hit.id === "transport.toggle" ||
         hit.id === "repeat.cycleMode" ||
@@ -316,7 +361,7 @@ export function App() {
     return () => {
       window.removeEventListener("keydown", onKeyDown);
     };
-  }, [bindings, isMac, playback, runRepeatAction, showSlideMode, showShortcuts, showWaveSettings]);
+  }, [activeTab, workspace, activeSegment, edit, editMarker, bindings, isMac, playback, runRepeatAction, showSlideMode, showShortcuts, showWaveSettings]);
 
   useEffect(() => {
     if (workspace === null) return;
@@ -375,12 +420,6 @@ export function App() {
   useEffect(() => {
     setRevealedSegId(null);
   }, [subtitleView, playback?.planId, playback?.passIndex, playback?.loopIndex, playback?.currentSegmentId, workspace?.quickHash]);
-
-  const activeSegmentId = playback?.currentSegmentId ?? workspace?.currentSegmentId ?? null;
-  const activeSegment = useMemo(() => {
-    if (workspace === null || activeSegmentId === null) return null;
-    return workspace.segments.find((s) => s.id === activeSegmentId) ?? null;
-  }, [activeSegmentId, workspace]);
 
   const duration = workspace?.durationMs ?? 1000;
   const detailStart = Math.max(0, (activeSegment?.startMs ?? 0) - 1000);
@@ -1147,6 +1186,9 @@ export function App() {
                   viewEndMs={viewRange.endMs}
                   segments={waveformSegments}
                   activeRegion={region}
+                  isMac={isMac}
+                  onMarkerEdit={editMarker}
+                  {...(audition ? { onAudition: previewBoundary } : {})}
                   onNavigate={navigate}
                   playheadMsRef={playheadMsRef}
                   isPlaying={playback?.isPlaying ?? false}
@@ -1249,6 +1291,9 @@ export function App() {
                       viewEndMs={detail.endMs}
                       segments={waveformSegments}
                       activeRegion={region}
+                      detail
+                      isMac={isMac}
+                      {...(audition ? { onAudition: previewBoundary } : {})}
                       onNavigate={navigateDetail}
                       playheadMsRef={playheadMsRef}
                       isPlaying={playback?.isPlaying ?? false}
@@ -1393,19 +1438,24 @@ export function App() {
                   <button
                     type="button"
                     onClick={() => {
-                      void commands.splitSegmentAt(playheadMsRef.current).then(updateSegments);
+                      edit(commands.splitSegmentAt(playheadMsRef.current));
                     }}
                     className="el-group-btn"
                   >
                     <Scissors className="h-3.5 w-3.5" strokeWidth={1.85} />
                     {t("player.splitAtPlayhead")}
                   </button>
+                  <button type="button" className="el-group-btn" disabled={!activeSegmentId}
+                    onClick={() => { if (activeSegmentId) editMarker("mergePrev", activeSegmentId); }}>
+                    <GitMerge className="h-3.5 w-3.5" strokeWidth={1.85} />
+                    {t("player.mergePrev")}
+                  </button>
                   <button
                     type="button"
                     disabled={activeSegmentId === null}
                     onClick={() => {
                       if (activeSegmentId !== null) {
-                        void commands.mergeNextSegment(activeSegmentId).then(updateSegments);
+                        editMarker("mergeNext", activeSegmentId);
                       }
                     }}
                     className="el-group-btn"
@@ -1416,7 +1466,7 @@ export function App() {
                   <button
                     type="button"
                     onClick={() => {
-                      void commands.undoSegmentEdit().then(updateSegments);
+                      edit(commands.undoSegmentEdit());
                     }}
                     className="el-group-btn"
                   >
@@ -1426,7 +1476,7 @@ export function App() {
                   <button
                     type="button"
                     onClick={() => {
-                      void commands.redoSegmentEdit().then(updateSegments);
+                      edit(commands.redoSegmentEdit());
                     }}
                     className="el-group-btn"
                   >
@@ -1434,6 +1484,12 @@ export function App() {
                     {t("player.redo")}
                   </button>
                 </div>
+                <label className="flex items-center gap-1.5" title={t("player.editHint")}>
+                  <input type="checkbox" checked={audition} onChange={event => {
+                    void commands.boundaryAudition(event.target.checked).then(setAudition).catch(reportEditError);
+                  }} />
+                  {t("player.audition")}
+                </label>
 
                 <button
                   type="button"

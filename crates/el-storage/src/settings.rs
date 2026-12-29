@@ -56,6 +56,8 @@ pub struct PlaybackSettings {
     pub default_volume: f32,
     /// Fade-in / fade-out duration in milliseconds at segment edges.
     pub edge_fade_ms: u32,
+    /// Play a short preview while dragging a sentence boundary (SEG-024).
+    pub boundary_audition: bool,
     /// Default repeat mode (`"marked"`, `"plan"`, `"single"`, `"continuous"`).
     pub default_repeat_mode: String,
     /// Seek step in milliseconds for left/right arrow keys.
@@ -68,6 +70,7 @@ impl Default for PlaybackSettings {
             default_rate: 1.0,
             default_volume: 1.0,
             edge_fade_ms: 8,
+            boundary_audition: true,
             default_repeat_mode: "marked".to_string(),
             seek_step_ms: 3000,
         }
