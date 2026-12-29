@@ -1818,9 +1818,13 @@ pub fn run() {
     };
 
     let builder = build_specta();
+    let shared_app = Arc::new(Mutex::new(service));
+    let protocol_app = Arc::clone(&shared_app);
     if let Err(err) = tauri::Builder::default()
-        .manage(ManagedApp(Arc::new(Mutex::new(service))))
-        .register_uri_scheme_protocol("el", |_ctx, request| serve_el_protocol(&request))
+        .manage(ManagedApp(shared_app))
+        .register_uri_scheme_protocol("el", move |_ctx, request| {
+            serve_el_protocol(&protocol_app, &request)
+        })
         .invoke_handler(builder.invoke_handler())
         .setup(move |app| {
             builder.mount_events(app)?;
@@ -1835,7 +1839,10 @@ pub fn run() {
     }
 }
 
-fn serve_el_protocol(request: &tauri::http::Request<Vec<u8>>) -> tauri::http::Response<Vec<u8>> {
+fn serve_el_protocol(
+    app: &Arc<Mutex<AppService>>,
+    request: &tauri::http::Request<Vec<u8>>,
+) -> tauri::http::Response<Vec<u8>> {
     let uri = request.uri();
     let segments: Vec<&str> = uri
         .path()
@@ -1843,6 +1850,12 @@ fn serve_el_protocol(request: &tauri::http::Request<Vec<u8>>) -> tauri::http::Re
         .split('/')
         .filter(|s| !s.is_empty())
         .collect();
+
+    let is_media_req = uri.host() == Some("media")
+        || (segments.len() >= 2 && segments[0] == "media");
+    if is_media_req {
+        return serve_active_media(app, request);
+    }
 
     let rec_id = if uri.host() == Some("recording") && segments.len() == 1 {
         Some(segments[0])
@@ -1919,6 +1932,105 @@ fn serve_el_protocol(request: &tauri::http::Request<Vec<u8>>) -> tauri::http::Re
         .header("content-type", "application/octet-stream")
         .header("access-control-allow-origin", "*")
         .body(level_bytes.to_vec())
+        .unwrap_or_else(|_| http_error(500, b"response build failed"))
+}
+
+fn serve_active_media(
+    app: &Arc<Mutex<AppService>>,
+    request: &tauri::http::Request<Vec<u8>>,
+) -> tauri::http::Response<Vec<u8>> {
+    use std::io::{Read, Seek, SeekFrom};
+
+    let media_path = {
+        let Ok(svc) = app.lock() else {
+            return http_error(500, b"state lock poisoned");
+        };
+        svc.active_media_path()
+    };
+    let Some(path) = media_path else {
+        return http_error(404, b"no active media");
+    };
+    let Ok(mut file) = std::fs::File::open(&path) else {
+        return http_error(404, b"media file not found");
+    };
+    let Ok(meta) = file.metadata() else {
+        return http_error(500, b"failed to read metadata");
+    };
+    let total_len = meta.len();
+    if total_len == 0 {
+        return http_error(416, b"empty media file");
+    }
+
+    let mime = match path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase)
+        .as_deref()
+    {
+        Some("mp4" | "m4v") => "video/mp4",
+        Some("webm") => "video/webm",
+        Some("mov") => "video/quicktime",
+        Some("mkv") => "video/x-matroska",
+        Some("avi") => "video/x-msvideo",
+        Some("mp3") => "audio/mpeg",
+        Some("wav") => "audio/wav",
+        Some("m4a") => "audio/mp4",
+        Some("ogg" | "opus") => "audio/ogg",
+        _ => "application/octet-stream",
+    };
+
+    let max_chunk: u64 = 2 * 1024 * 1024;
+    let range_hdr = request
+        .headers()
+        .get("range")
+        .and_then(|v| v.to_str().ok());
+
+    if let Some(raw_range) = range_hdr.and_then(|r| r.strip_prefix("bytes=")) {
+        let first_spec = raw_range.split(',').next().unwrap_or("").trim();
+        let (start_s, end_s) = first_spec.split_once('-').unwrap_or(("", ""));
+        let start = start_s.parse::<u64>().unwrap_or(0);
+        if start >= total_len {
+            return http_error(416, b"range not satisfiable");
+        }
+        let requested_end = end_s
+            .parse::<u64>()
+            .ok()
+            .map_or_else(|| (start + max_chunk - 1).min(total_len - 1), |e| e.min(total_len - 1));
+        let end = requested_end.min(start.saturating_add(max_chunk - 1)).min(total_len - 1);
+        let len = usize::try_from(end - start + 1).unwrap_or(0);
+        let mut buf = vec![0_u8; len];
+        if file.seek(SeekFrom::Start(start)).is_err() || file.read_exact(&mut buf).is_err() {
+            return http_error(500, b"failed to read range");
+        }
+        return tauri::http::Response::builder()
+            .status(206)
+            .header("content-type", mime)
+            .header("accept-ranges", "bytes")
+            .header("content-range", format!("bytes {start}-{end}/{total_len}"))
+            .header("content-length", len.to_string())
+            .header("access-control-allow-origin", "*")
+            .body(buf)
+            .unwrap_or_else(|_| http_error(500, b"response build failed"));
+    }
+
+    let len = usize::try_from(total_len.min(max_chunk)).unwrap_or(0);
+    let mut buf = vec![0_u8; len];
+    if file.read_exact(&mut buf).is_err() {
+        return http_error(500, b"failed to read media");
+    }
+    let status = if u64::try_from(len).unwrap_or(0) < total_len { 206 } else { 200 };
+    let mut builder = tauri::http::Response::builder()
+        .status(status)
+        .header("content-type", mime)
+        .header("accept-ranges", "bytes")
+        .header("content-length", len.to_string())
+        .header("access-control-allow-origin", "*");
+    if status == 206 {
+        let end = len.saturating_sub(1);
+        builder = builder.header("content-range", format!("bytes 0-{end}/{total_len}"));
+    }
+    builder
+        .body(buf)
         .unwrap_or_else(|_| http_error(500, b"response build failed"))
 }
 

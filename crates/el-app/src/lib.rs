@@ -1105,6 +1105,21 @@ impl AppService {
         self.session.as_ref().map(|s| s.workspace_id.as_str())
     }
 
+    /// Returns the filesystem path of the active workspace's media file, if any.
+    pub fn active_media_path(&self) -> Option<std::path::PathBuf> {
+        let ws_id = self.active_workspace_id()?;
+        let path_str: String = self
+            .storage
+            .conn()
+            .query_row(
+                "SELECT media_path FROM workspace WHERE id = ?1",
+                [ws_id],
+                |r| r.get(0),
+            )
+            .ok()?;
+        Some(std::path::PathBuf::from(path_str))
+    }
+
     /// Returns `(segment_id, text)` pairs for all segments in the active session.
     pub fn active_segment_references(&self) -> Vec<(String, String)> {
         self.session.as_ref().map_or_else(Vec::new, |s| {

@@ -2,6 +2,7 @@ import { SubtitleSearch } from "../features/player/SubtitleSearch.js";
 import { SegmentMenu, useSegmentReview, type CutMenu } from "../features/player/SegmentReview.js";
 import { SubtitleEditor, type Column } from "../features/player/SubtitleEditor.js";
 import { RepeatControls } from "../features/player/RepeatControls.js";
+import { isVideoMedia, VideoStage } from "../features/player/VideoStage.js";
 import { formatKeyStroke, getDefaultBindings, type KeyBinding, resolveKeyEvent } from "@echoloop/keymap";
 import type { SegmentClickEvent, WaveformSegment, WaveformStyle } from "@echoloop/waveform";
 import { adjustView, nudge, page, timestamp, WaveformCanvas, type ViewRange } from "@echoloop/waveform";
@@ -984,6 +985,20 @@ export function App() {
           </section>
         ) : (
           <>
+            {(isVideoMedia(mediaPath) || isVideoMedia(workspace.title)) && (
+              <VideoStage
+                quickHash={workspace.quickHash}
+                title={workspace.title}
+                playback={playback}
+                activeSegment={activeSegment}
+                onLookupWord={(w) => {
+                  setLookupQuery(w);
+                }}
+                onTogglePlay={() => {
+                  void runRepeatAction("transport.toggle");
+                }}
+              />
+            )}
             <section className="rounded-lg border border-zinc-800 bg-zinc-900/70 p-3">
               <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-xs text-zinc-400">
                 <span className="font-medium text-zinc-200">{workspace.title}</span>
