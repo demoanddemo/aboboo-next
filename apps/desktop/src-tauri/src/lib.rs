@@ -331,7 +331,37 @@ pub struct StudyStatsViewDto {
     pub checked_in_today: bool,
 }
 
-/// Speaking prosody score DTO (`T-602`, `T-603`).
+/// Per-phoneme pronunciation score DTO (`T-604`, `T-605`).
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct PhonemeScoreViewDto {
+    /// IPA phoneme symbol.
+    pub phoneme: String,
+    /// Score (`0..=100`).
+    pub score: f32,
+}
+
+/// Per-word pronunciation score DTO (`T-605`).
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct WordScoreViewDto {
+    /// Word text.
+    pub word: String,
+    /// Start timestamp in milliseconds.
+    pub start_ms: f64,
+    /// End timestamp in milliseconds.
+    pub end_ms: f64,
+    /// Overall word score (`0..=100`).
+    pub score: f32,
+    /// Local intonation score (`0..=100`).
+    pub intonation: f32,
+    /// Local energy clarity score (`0..=100`).
+    pub energy: f32,
+    /// Per-phoneme breakdown.
+    pub phonemes: Vec<PhonemeScoreViewDto>,
+}
+
+/// Speaking prosody score DTO (`T-602`, `T-603`, `T-605`).
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct SpeakingScoreViewDto {
@@ -357,6 +387,8 @@ pub struct SpeakingScoreViewDto {
     pub ref_wave: Vec<f32>,
     /// Downsampled user recording amplitude envelope (`0..=1`).
     pub user_wave: Vec<f32>,
+    /// Per-word & per-phoneme pronunciation breakdown.
+    pub word_scores: Vec<WordScoreViewDto>,
 }
 
 /// Dictionary entry DTO (`T-501`, `T-502`).
@@ -1298,6 +1330,7 @@ fn ms_from_f64(v: f64) -> Ms {
 }
 
 #[tauri::command]
+#[allow(clippy::cast_precision_loss)]
 fn stop_recording_and_score(
     state: State<'_, ManagedApp>,
     segment_id: String,
@@ -1322,6 +1355,26 @@ fn stop_recording_and_score(
         user_f0: s.user_f0,
         ref_wave: s.ref_wave,
         user_wave: s.user_wave,
+        word_scores: s
+            .word_scores
+            .into_iter()
+            .map(|w| WordScoreViewDto {
+                word: w.word,
+                start_ms: w.start_ms as f64,
+                end_ms: w.end_ms as f64,
+                score: w.score,
+                intonation: w.intonation,
+                energy: w.energy,
+                phonemes: w
+                    .phonemes
+                    .into_iter()
+                    .map(|p| PhonemeScoreViewDto {
+                        phoneme: p.phoneme,
+                        score: p.score,
+                    })
+                    .collect(),
+            })
+            .collect(),
     })
 }
 

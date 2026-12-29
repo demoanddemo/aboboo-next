@@ -1212,6 +1212,7 @@ impl AppService {
             &self.data_dir,
             &session.workspace_id,
             segment_id,
+            seg,
             &session.pcm_path,
             ref_start,
             ref_end,

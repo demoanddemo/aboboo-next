@@ -465,6 +465,14 @@ export type HealthStatus = {
 
 export type PauseDto = "default" | "custom" | ({ fixedMs: number }) & { segmentRatio?: never } | ({ segmentRatio: number | null }) & { fixedMs?: never };
 
+/**  Per-phoneme pronunciation score DTO (`T-604`, `T-605`). */
+export type PhonemeScoreViewDto = {
+	/**  IPA phoneme symbol. */
+	phoneme: string,
+	/**  Score (`0..=100`). */
+	score: number | null,
+};
+
 /**  Live playback state DTO. */
 export type PlaybackViewDto = PlaybackViewDto_Serialize | PlaybackViewDto_Deserialize;
 
@@ -602,7 +610,7 @@ export type SegmentViewDto = {
 	selected: boolean,
 };
 
-/**  Speaking prosody score DTO (`T-602`, `T-603`). */
+/**  Speaking prosody score DTO (`T-602`, `T-603`, `T-605`). */
 export type SpeakingScoreViewDto = {
 	/**  Recording ID. */
 	recordingId: string,
@@ -626,6 +634,8 @@ export type SpeakingScoreViewDto = {
 	refWave: (number | null)[],
 	/**  Downsampled user recording amplitude envelope (`0..=1`). */
 	userWave: (number | null)[],
+	/**  Per-word & per-phoneme pronunciation breakdown. */
+	wordScores: WordScoreViewDto[],
 };
 
 /**  Study statistics DTO. */
@@ -652,6 +662,24 @@ export type VocabViewDto = {
 	level: number,
 	/**  Context JSON/note. */
 	contextJson: string,
+};
+
+/**  Per-word pronunciation score DTO (`T-605`). */
+export type WordScoreViewDto = {
+	/**  Word text. */
+	word: string,
+	/**  Start timestamp in milliseconds. */
+	startMs: number | null,
+	/**  End timestamp in milliseconds. */
+	endMs: number | null,
+	/**  Overall word score (`0..=100`). */
+	score: number | null,
+	/**  Local intonation score (`0..=100`). */
+	intonation: number | null,
+	/**  Local energy clarity score (`0..=100`). */
+	energy: number | null,
+	/**  Per-phoneme breakdown. */
+	phonemes: PhonemeScoreViewDto[],
 };
 
 /**  Word timing DTO for word-level repeat & shadowing drills. */

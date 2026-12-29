@@ -4,7 +4,7 @@ use el_dictation::{estimate_word_timings, tokenize, TokenKind};
 use el_dsp::{downsample_to_16khz_mono, ANALYSIS_SAMPLE_RATE_HZ};
 use el_engine::PcmCacheReader;
 use el_model::{Ms, SampleRate, Segment, TimingSource, WordTiming};
-use el_scoring::score_prosody;
+use el_scoring::{score_prosody, score_words, WordScore};
 use el_storage::Storage;
 use hound::{SampleFormat, WavSpec, WavWriter};
 use rusqlite::params;
@@ -42,6 +42,8 @@ pub struct SpeakingScoreSummary {
     pub ref_wave: Vec<f32>,
     /// Downsampled user recording amplitude envelope (`0.0..=1.0`, ~120 bins).
     pub user_wave: Vec<f32>,
+    /// Per-word & per-phoneme pronunciation scores (`T-604`, `T-605`).
+    pub word_scores: Vec<WordScore>,
 }
 
 /// Computes a normalized signed `[min, max]` peak-pair waveform (`-1.0..=1.0`, `2 * bins` values).
@@ -401,6 +403,7 @@ pub fn save_and_score_recording(
     data_dir: &Path,
     workspace_id: &str,
     segment_id: &str,
+    segment: &Segment,
     pcm_path: &Path,
     seg_start: Ms,
     seg_end: Ms,
@@ -438,6 +441,20 @@ pub fn save_and_score_recording(
     let user_wave = downsample_envelope(&usr_16k, 240);
 
     let report = score_prosody(&ref_16k, &usr_16k, ANALYSIS_SAMPLE_RATE_HZ);
+    let aligned_words: Vec<(String, i64, i64)> = align_segment_words(segment, &ref_16k)
+        .into_iter()
+        .filter(|(_, s, e)| e.0 > seg_start.0 && s.0 < seg_end.0)
+        .map(|(w, s, e)| (w, s.0.max(seg_start.0), e.0.min(seg_end.0)))
+        .collect();
+    let word_scores = score_words(
+        &ref_16k,
+        &usr_16k,
+        ANALYSIS_SAMPLE_RATE_HZ,
+        seg_start.0,
+        seg_end.0,
+        &aligned_words,
+    );
+    let detail_json = serde_json::to_string(&word_scores).unwrap_or_else(|_| "[]".to_string());
 
     #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
     let rec_duration_ms =
@@ -462,7 +479,7 @@ pub fn save_and_score_recording(
 
     storage.conn().execute(
         "INSERT INTO speaking_score (recording_id, engine, overall, pron, intonation, fluency, volume, completeness, detail_json)
-         VALUES (?1, 'prosody', ?2, ?3, ?4, ?5, ?6, ?7, '{}')",
+         VALUES (?1, 'prosody', ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
         params![
             rec_id,
             f64::from(report.overall),
@@ -471,6 +488,7 @@ pub fn save_and_score_recording(
             f64::from(report.fluency),
             f64::from(report.volume),
             f64::from(report.completeness),
+            detail_json,
         ],
     )?;
 
@@ -486,6 +504,7 @@ pub fn save_and_score_recording(
         user_f0: report.user_f0,
         ref_wave,
         user_wave,
+        word_scores,
     })
 }
 

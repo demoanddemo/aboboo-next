@@ -6,7 +6,9 @@ import {
   Repeat,
   SkipBack,
   SkipForward,
+  Sparkles,
   Square,
+  Target,
   X,
 } from "lucide-react";
 import { type RefObject, useEffect, useMemo, useRef, useState } from "react";
@@ -106,6 +108,14 @@ export function SpeakingPanel({
   const [pimsleurActive, setPimsleurActive] = useState(false);
   const [waveOverlay, setWaveOverlay] = useState(false);
   const [showScoreDetails, setShowScoreDetails] = useState(false);
+  const [kidMode, setKidMode] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem("echoloop.speaking.kidMode") === "1";
+    } catch {
+      return false;
+    }
+  });
+  const [inspectedWordIdx, setInspectedWordIdx] = useState<number | null>(null);
   const [abComparePhase, setAbComparePhase] = useState<"off" | "ref" | "user">("off");
   const [errMsg, setErrMsg] = useState<string | null>(null);
 
@@ -147,6 +157,7 @@ export function SpeakingPanel({
       void commands.cancelRecording();
     }
     setSelectedWordIdx(null);
+    setInspectedWordIdx(null);
     setScore(null);
     setAbComparePhase("off");
     if (activeSegmentId === null) {
@@ -508,6 +519,24 @@ export function SpeakingPanel({
           <button
             type="button"
             onClick={() => {
+              setKidMode((v) => {
+                const next = !v;
+                try {
+                  window.localStorage.setItem("echoloop.speaking.kidMode", next ? "1" : "0");
+                } catch {
+                  // ignore storage errors
+                }
+                return next;
+              });
+            }}
+            className={`el-btn ${kidMode ? "el-btn-amber" : ""}`}
+          >
+            <Sparkles className="h-3.5 w-3.5" strokeWidth={1.85} />
+            {kidMode ? "儿童模式：开" : "儿童模式"}
+          </button>
+          <button
+            type="button"
+            onClick={() => {
               setPimsleurActive((v) => {
                 const next = !v;
                 if (next) onPlayFromStart();
@@ -793,55 +822,176 @@ export function SpeakingPanel({
             </svg>
           </div>
 
-          <div className="flex items-center justify-between border-t border-zinc-800/80 pt-2 text-xs">
-            <span className="text-zinc-400">
-              {t("speaking.overall")}：
-              <strong className="text-emerald-400">{Math.round(score.overall ?? 0)}</strong>
-            </span>
-            <button
-              type="button"
-              onClick={() => {
-                setShowScoreDetails((v) => !v);
-              }}
-              className="rounded border border-zinc-700 px-2.5 py-0.5 text-[11px] text-zinc-300 hover:bg-zinc-800"
-            >
-              {showScoreDetails ? "收起详细评分" : "展开详细评分"}
-            </button>
-          </div>
+          {score.wordScores.length > 0 && (() => {
+            const weakest = score.wordScores.reduce(
+              (best, cur, i) =>
+                (cur.score ?? 100) < (best.item?.score ?? 101) ? { idx: i, item: cur } : best,
+              { idx: -1, item: null as (typeof score.wordScores)[number] | null },
+            );
+            const activeInspected =
+              inspectedWordIdx !== null
+                ? (score.wordScores[inspectedWordIdx] ?? null)
+                : weakest.item;
+            return (
+              <div className="flex flex-col gap-2 rounded-md border border-zinc-800/80 bg-zinc-900/60 p-2.5 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-medium text-zinc-200">
+                    逐词发音诊断（点击单词查看音素得分并强化跟读）
+                  </span>
+                  {weakest.item !== null && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const w = weakest.item;
+                        if (w === null) return;
+                        setInspectedWordIdx(weakest.idx);
+                        const matchIdx = words.findIndex(
+                          (item) => item.word.toLowerCase() === w.word.toLowerCase(),
+                        );
+                        if (matchIdx >= 0) setSelectedWordIdx(matchIdx);
+                        void commands.playRegion(w.startMs, w.endMs);
+                      }}
+                      className="el-btn el-btn-sm el-btn-amber"
+                    >
+                      <Target className="h-3.5 w-3.5" strokeWidth={1.85} />
+                      强化最弱词：{weakest.item.word}
+                    </button>
+                  )}
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {score.wordScores.map((ws, wIdx) => {
+                    const s = Math.round(ws.score ?? 0);
+                    const tone =
+                      s >= 80
+                        ? "border-emerald-700/70 bg-emerald-950/40 text-emerald-300"
+                        : s >= 60
+                          ? "border-amber-700/70 bg-amber-950/40 text-amber-300"
+                          : "border-rose-700/70 bg-rose-950/40 text-rose-300";
+                    return (
+                      <button
+                        key={`${ws.word}-${String(wIdx)}`}
+                        type="button"
+                        onClick={() => {
+                          setInspectedWordIdx(wIdx);
+                          const matchIdx = words.findIndex(
+                            (item) => item.word.toLowerCase() === ws.word.toLowerCase(),
+                          );
+                          if (matchIdx >= 0) setSelectedWordIdx(matchIdx);
+                          void commands.playRegion(ws.startMs, ws.endMs);
+                        }}
+                        className={`inline-flex items-center gap-1 rounded border px-2 py-1 font-medium transition hover:brightness-125 ${tone} ${
+                          kidMode ? "text-sm" : "text-xs"
+                        }`}
+                      >
+                        <span>{ws.word}</span>
+                        {!kidMode && <span className="opacity-80">{s}</span>}
+                      </button>
+                    );
+                  })}
+                </div>
+                {activeInspected !== null && activeInspected.phonemes.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1.5 border-t border-zinc-800/70 pt-2">
+                    <span className="text-zinc-400">
+                      「{activeInspected.word}」音素拆解：
+                    </span>
+                    {activeInspected.phonemes.map((ph, pIdx) => {
+                      const ps = Math.round(ph.score ?? 0);
+                      const phCls =
+                        ps >= 80
+                          ? "bg-emerald-950/50 text-emerald-300 border-emerald-800/60"
+                          : ps >= 60
+                            ? "bg-amber-950/50 text-amber-300 border-amber-800/60"
+                            : "bg-rose-950/50 text-rose-300 border-rose-800/60";
+                      return (
+                        <span
+                          key={`${ph.phoneme}-${String(pIdx)}`}
+                          className={`rounded border px-1.5 py-0.5 font-mono text-[11px] ${phCls}`}
+                        >
+                          /{ph.phoneme}/ {!kidMode ? ps : ps >= 75 ? "★" : "○"}
+                        </span>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            );
+          })()}
 
-          {showScoreDetails && (
-            <div className="grid grid-cols-2 gap-2 text-xs sm:grid-cols-5">
-              <div className="rounded bg-zinc-900 p-2">
-                <div className="text-zinc-400">{t("speaking.overall")}</div>
-                <div className="text-lg font-semibold text-emerald-400">
-                  {Math.round(score.overall ?? 0)}
+          {kidMode ? (
+            (() => {
+              const ov = Math.round(score.overall ?? 0);
+              const stars = ov >= 90 ? 5 : ov >= 78 ? 4 : ov >= 65 ? 3 : ov >= 45 ? 2 : 1;
+              const cheer =
+                stars >= 5
+                  ? "太棒了！发音像母语者一样清晰！"
+                  : stars === 4
+                    ? "很厉害！语调已经非常接近原音啦！"
+                    : stars === 3
+                      ? "不错哦！再跟着原音读一遍会更顺畅！"
+                      : "加油！点击上面的红色单词单独听一听吧！";
+              return (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-700/60 bg-amber-950/25 px-3 py-2 text-sm text-amber-200">
+                  <span className="text-base tracking-widest text-amber-400">
+                    {"★".repeat(stars)}
+                    {"☆".repeat(5 - stars)}
+                  </span>
+                  <span className="font-medium">{cheer}</span>
                 </div>
+              );
+            })()
+          ) : (
+            <>
+              <div className="flex items-center justify-between border-t border-zinc-800/80 pt-2 text-xs">
+                <span className="text-zinc-400">
+                  {t("speaking.overall")}：
+                  <strong className="text-emerald-400">{Math.round(score.overall ?? 0)}</strong>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowScoreDetails((v) => !v);
+                  }}
+                  className="rounded border border-zinc-700 px-2.5 py-0.5 text-[11px] text-zinc-300 hover:bg-zinc-800"
+                >
+                  {showScoreDetails ? "收起详细评分" : "展开详细评分"}
+                </button>
               </div>
-              <div className="rounded bg-zinc-900 p-2">
-                <div className="text-zinc-400">{t("speaking.intonation")}</div>
-                <div className="text-base font-medium text-sky-400">
-                  {Math.round(score.intonation ?? 0)}
+
+              {showScoreDetails && (
+                <div className="grid grid-cols-2 gap-2 text-xs sm:grid-cols-5">
+                  <div className="rounded bg-zinc-900 p-2">
+                    <div className="text-zinc-400">{t("speaking.overall")}</div>
+                    <div className="text-lg font-semibold text-emerald-400">
+                      {Math.round(score.overall ?? 0)}
+                    </div>
+                  </div>
+                  <div className="rounded bg-zinc-900 p-2">
+                    <div className="text-zinc-400">{t("speaking.intonation")}</div>
+                    <div className="text-base font-medium text-sky-400">
+                      {Math.round(score.intonation ?? 0)}
+                    </div>
+                  </div>
+                  <div className="rounded bg-zinc-900 p-2">
+                    <div className="text-zinc-400">{t("speaking.fluency")}</div>
+                    <div className="text-base font-medium text-zinc-200">
+                      {Math.round(score.fluency ?? 0)}
+                    </div>
+                  </div>
+                  <div className="rounded bg-zinc-900 p-2">
+                    <div className="text-zinc-400">{t("speaking.volume")}</div>
+                    <div className="text-base font-medium text-zinc-200">
+                      {Math.round(score.volume ?? 0)}
+                    </div>
+                  </div>
+                  <div className="rounded bg-zinc-900 p-2">
+                    <div className="text-zinc-400">{t("speaking.completeness")}</div>
+                    <div className="text-base font-medium text-zinc-200">
+                      {Math.round(score.completeness ?? 0)}
+                    </div>
+                  </div>
                 </div>
-              </div>
-              <div className="rounded bg-zinc-900 p-2">
-                <div className="text-zinc-400">{t("speaking.fluency")}</div>
-                <div className="text-base font-medium text-zinc-200">
-                  {Math.round(score.fluency ?? 0)}
-                </div>
-              </div>
-              <div className="rounded bg-zinc-900 p-2">
-                <div className="text-zinc-400">{t("speaking.volume")}</div>
-                <div className="text-base font-medium text-zinc-200">
-                  {Math.round(score.volume ?? 0)}
-                </div>
-              </div>
-              <div className="rounded bg-zinc-900 p-2">
-                <div className="text-zinc-400">{t("speaking.completeness")}</div>
-                <div className="text-base font-medium text-zinc-200">
-                  {Math.round(score.completeness ?? 0)}
-                </div>
-              </div>
-            </div>
+              )}
+            </>
           )}
         </div>
       )}
