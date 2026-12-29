@@ -1105,6 +1105,17 @@ impl AppService {
         self.session.as_ref().map(|s| s.workspace_id.as_str())
     }
 
+    /// Returns `(segment_id, text)` pairs for all segments in the active session.
+    pub fn active_segment_references(&self) -> Vec<(String, String)> {
+        self.session.as_ref().map_or_else(Vec::new, |s| {
+            s.segments
+                .as_slice()
+                .iter()
+                .map(|seg| (seg.id.0.to_string(), seg.text.clone()))
+                .collect()
+        })
+    }
+
     /// Starts microphone recording (`T-601`).
     ///
     /// # Errors

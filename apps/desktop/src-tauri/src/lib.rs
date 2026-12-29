@@ -3,6 +3,11 @@
 #![allow(clippy::needless_pass_by_value)]
 
 mod repeat_plans;
+use el_app::dictation::{
+    finish_session as dict_finish_session, list_sessions_by_status as dict_list_sessions,
+    save_item as dict_save_item, start_session as dict_start_session, DictationItemRecord,
+    DictationMode as AppDictationMode,
+};
 use el_app::m3::{
     add_playlist_item, list_bookmarks, list_playlist_items, toggle_bookmark as m3_toggle_bookmark,
     PlaylistKind,
@@ -184,6 +189,48 @@ pub struct DictationCheckDto {
     pub extras: Vec<String>,
     /// Four-category error diagnosis & phonetic tags (`SPEC-DIAG`).
     pub diagnosis: Option<DiagnosisViewDto>,
+}
+
+/// Completed dictation report DTO (`T-407`).
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct DictationReportDto {
+    /// `"word" | "sentence" | "free"`.
+    pub mode: String,
+    /// Whether reference text was available.
+    pub has_reference: bool,
+    /// Integer score `0..=100` if reference exists.
+    pub score: Option<u8>,
+    /// Total scored tokens.
+    pub n: u32,
+    /// Correct tokens.
+    pub c: u32,
+    /// Substituted tokens.
+    pub s: u32,
+    /// Missing tokens.
+    pub d: u32,
+    /// Extra tokens.
+    pub i: u32,
+    /// Total elapsed milliseconds.
+    pub elapsed_ms: f64,
+}
+
+/// Dictation session history item DTO (`T-407`).
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct DictationSessionViewDto {
+    /// Session ULID.
+    pub id: String,
+    /// `"word" | "sentence" | "free"`.
+    pub mode: String,
+    /// `"in_progress" | "completed"`.
+    pub status: String,
+    /// Epoch start timestamp in seconds.
+    pub started_at: f64,
+    /// Epoch finish timestamp in seconds.
+    pub finished_at: Option<f64>,
+    /// Completed report if available.
+    pub report: Option<DictationReportDto>,
 }
 
 /// Diagnosed dictation error item (`DIAG-001`, `DIAG-003`).
@@ -720,18 +767,52 @@ fn apply_auto_segment(
 }
 
 #[tauri::command]
-fn check_dictation_sentence(reference: String, input: String, lang: String) -> DictationCheckDto {
+fn check_dictation_sentence(
+    state: State<'_, ManagedApp>,
+    reference: String,
+    input: String,
+    lang: String,
+    vocab_size: Option<u32>,
+) -> DictationCheckDto {
     let policy = ScoringPolicy {
         punctuation: el_dictation::PunctuationPolicy::Ignore,
         ..ScoringPolicy::default()
     };
     let res = align(&reference, &input, &lang, &policy);
+
+    let dict_db = el_storage::default_data_dir()
+        .ok()
+        .map(|d| d.join("dict.db"))
+        .filter(|p| p.exists())
+        .and_then(|p| el_dict::DictDb::open(&p).ok());
+
+    let low_vocab: std::collections::HashSet<String> = lock_app(&state)
+        .ok()
+        .and_then(|svc| m5_list_vocab(svc.storage(), None).ok())
+        .map(|list| {
+            list.into_iter()
+                .filter(|v| v.level <= 2)
+                .flat_map(|v| [v.word.to_ascii_lowercase(), v.lemma.to_ascii_lowercase()])
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let effective_vocab_size = vocab_size.unwrap_or(el_diag::DEFAULT_VOCAB_SIZE);
     let diag = el_diag::diagnose_alignment(
         &res,
-        el_diag::DEFAULT_VOCAB_SIZE,
-        |_| None,
-        |_| false,
-        |_| false,
+        effective_vocab_size,
+        |word| {
+            dict_db
+                .as_ref()
+                .and_then(|db| db.lookup(word).ok().flatten())
+                .and_then(|entry| entry.frq_rank)
+        },
+        |word| {
+            dict_db
+                .as_ref()
+                .is_some_and(|db| db.lookup(word).ok().flatten().is_some())
+        },
+        |word| low_vocab.contains(&word.to_ascii_lowercase()),
     );
     let diag_dto = DiagnosisViewDto {
         spelling_count: u32::try_from(diag.spelling_count).unwrap_or(u32::MAX),
@@ -805,6 +886,116 @@ fn check_dictation_sentence(reference: String, input: String, lang: String) -> D
         extras,
         diagnosis: Some(diag_dto),
     }
+}
+
+fn parse_app_dictation_mode(mode: &str) -> AppDictationMode {
+    match mode {
+        "word" => AppDictationMode::Word,
+        "free" => AppDictationMode::Free,
+        _ => AppDictationMode::Sentence,
+    }
+}
+
+const fn app_dictation_mode_str(mode: AppDictationMode) -> &'static str {
+    match mode {
+        AppDictationMode::Word => "word",
+        AppDictationMode::Sentence => "sentence",
+        AppDictationMode::Free => "free",
+    }
+}
+
+#[allow(clippy::cast_precision_loss)]
+fn report_to_dto(r: el_app::dictation::DictationReport) -> DictationReportDto {
+    DictationReportDto {
+        mode: app_dictation_mode_str(r.mode).to_string(),
+        has_reference: r.has_reference,
+        score: r.score,
+        n: u32::try_from(r.n).unwrap_or(u32::MAX),
+        c: u32::try_from(r.c).unwrap_or(u32::MAX),
+        s: u32::try_from(r.s).unwrap_or(u32::MAX),
+        d: u32::try_from(r.d).unwrap_or(u32::MAX),
+        i: u32::try_from(r.i).unwrap_or(u32::MAX),
+        elapsed_ms: r.elapsed_ms as f64,
+    }
+}
+
+#[tauri::command]
+fn start_dictation_session(
+    state: State<'_, ManagedApp>,
+    mode: String,
+) -> Result<String, AppError> {
+    let svc = lock_app(&state)?;
+    let ws_id = svc
+        .active_workspace_id()
+        .ok_or(AppServiceError::NoActiveSession)?;
+    Ok(dict_start_session(
+        svc.storage(),
+        ws_id,
+        parse_app_dictation_mode(&mode),
+        "{}",
+    )?)
+}
+
+#[tauri::command]
+#[allow(clippy::cast_possible_truncation)]
+fn save_dictation_item(
+    state: State<'_, ManagedApp>,
+    session_id: String,
+    segment_id: String,
+    input: String,
+    attempts: u32,
+    elapsed_ms: f64,
+) -> Result<(), AppError> {
+    let svc = lock_app(&state)?;
+    let item = DictationItemRecord {
+        segment_id,
+        input,
+        result_json: "{}".to_string(),
+        hints_json: "{}".to_string(),
+        attempts,
+        elapsed_ms: elapsed_ms.round() as i64,
+    };
+    dict_save_item(svc.storage(), &session_id, &item)?;
+    Ok(())
+}
+
+#[tauri::command]
+fn finish_dictation_session(
+    state: State<'_, ManagedApp>,
+    session_id: String,
+    lang: String,
+) -> Result<DictationReportDto, AppError> {
+    let svc = lock_app(&state)?;
+    let refs = svc.active_segment_references();
+    let policy = ScoringPolicy {
+        punctuation: el_dictation::PunctuationPolicy::Ignore,
+        ..ScoringPolicy::default()
+    };
+    let report = dict_finish_session(svc.storage(), &session_id, &refs, &lang, &policy)?;
+    Ok(report_to_dto(report))
+}
+
+#[tauri::command]
+#[allow(clippy::cast_precision_loss)]
+fn list_dictation_history(
+    state: State<'_, ManagedApp>,
+) -> Result<Vec<DictationSessionViewDto>, AppError> {
+    let svc = lock_app(&state)?;
+    let Some(ws_id) = svc.active_workspace_id() else {
+        return Ok(Vec::new());
+    };
+    let rows = dict_list_sessions(svc.storage(), ws_id, "completed")?;
+    Ok(rows
+        .into_iter()
+        .map(|s| DictationSessionViewDto {
+            id: s.id,
+            mode: app_dictation_mode_str(s.mode).to_string(),
+            status: s.status,
+            started_at: s.started_at as f64,
+            finished_at: s.finished_at.map(|t| t as f64),
+            report: s.report.map(report_to_dto),
+        })
+        .collect())
 }
 
 #[tauri::command]
@@ -1573,6 +1764,10 @@ fn build_specta() -> Builder<tauri::Wry> {
         preview_auto_segment,
         apply_auto_segment,
         check_dictation_sentence,
+        start_dictation_session,
+        save_dictation_item,
+        finish_dictation_session,
+        list_dictation_history,
         toggle_bookmark,
         get_bookmarks,
         add_playlist_entry,

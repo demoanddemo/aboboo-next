@@ -36,7 +36,11 @@ export const commands = {
 	pauseCenters: (noiseThreshold: number, minPauseMs: number, options?: InvokeOptions) => __TAURI_INVOKE<number[]>("pause_centers", { noiseThreshold, minPauseMs }, options),
 	previewAutoSegment: (noiseThreshold: number, minPauseMs: number, minSegmentMs: number, allowedNoiseBursts: number, trimSilence: boolean, options?: InvokeOptions) => __TAURI_INVOKE<([(number | null), (number | null)])[]>("preview_auto_segment", { noiseThreshold, minPauseMs, minSegmentMs, allowedNoiseBursts, trimSilence }, options),
 	applyAutoSegment: (noiseThreshold: number, minPauseMs: number, minSegmentMs: number, allowedNoiseBursts: number, trimSilence: boolean, options?: InvokeOptions) => __TAURI_INVOKE<SegmentViewDto[]>("apply_auto_segment", { noiseThreshold, minPauseMs, minSegmentMs, allowedNoiseBursts, trimSilence }, options),
-	checkDictationSentence: (reference: string, input: string, lang: string, options?: InvokeOptions) => __TAURI_INVOKE<DictationCheckDto_Serialize>("check_dictation_sentence", { reference, input, lang }, options),
+	checkDictationSentence: (reference: string, input: string, lang: string, vocabSize: number | null, options?: InvokeOptions) => __TAURI_INVOKE<DictationCheckDto_Serialize>("check_dictation_sentence", { reference, input, lang, vocabSize }, options),
+	startDictationSession: (mode: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("start_dictation_session", { mode }, options),
+	saveDictationItem: (sessionId: string, segmentId: string, input: string, attempts: number, elapsedMs: number | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("save_dictation_item", { sessionId, segmentId, input, attempts, elapsedMs }, options),
+	finishDictationSession: (sessionId: string, lang: string, options?: InvokeOptions) => __TAURI_INVOKE<DictationReportDto_Serialize>("finish_dictation_session", { sessionId, lang }, options),
+	listDictationHistory: (options?: InvokeOptions) => __TAURI_INVOKE<DictationSessionViewDto_Serialize[]>("list_dictation_history", undefined, options),
 	toggleBookmark: (slot: number, fromMs: number | null, options?: InvokeOptions) => __TAURI_INVOKE<BookmarkViewDto_Serialize[]>("toggle_bookmark", { slot, fromMs }, options),
 	getBookmarks: (options?: InvokeOptions) => __TAURI_INVOKE<BookmarkViewDto_Serialize[]>("get_bookmarks", undefined, options),
 	addPlaylistEntry: (path: string, options?: InvokeOptions) => __TAURI_INVOKE<PlaylistItemViewDto[]>("add_playlist_entry", { path }, options),
@@ -305,6 +309,88 @@ export type DictationCheckDto_Serialize = {
 	extras: string[],
 	/**  Four-category error diagnosis & phonetic tags (`SPEC-DIAG`). */
 	diagnosis: DiagnosisViewDto_Serialize | null,
+};
+
+/**  Completed dictation report DTO (`T-407`). */
+export type DictationReportDto = DictationReportDto_Serialize | DictationReportDto_Deserialize;
+
+/**  Completed dictation report DTO (`T-407`). */
+export type DictationReportDto_Deserialize = {
+	/**  `"word" | "sentence" | "free"`. */
+	mode: string,
+	/**  Whether reference text was available. */
+	hasReference: boolean,
+	/**  Integer score `0..=100` if reference exists. */
+	score?: number | null,
+	/**  Total scored tokens. */
+	n: number,
+	/**  Correct tokens. */
+	c: number,
+	/**  Substituted tokens. */
+	s: number,
+	/**  Missing tokens. */
+	d: number,
+	/**  Extra tokens. */
+	i: number,
+	/**  Total elapsed milliseconds. */
+	elapsedMs: number | null,
+};
+
+/**  Completed dictation report DTO (`T-407`). */
+export type DictationReportDto_Serialize = {
+	/**  `"word" | "sentence" | "free"`. */
+	mode: string,
+	/**  Whether reference text was available. */
+	hasReference: boolean,
+	/**  Integer score `0..=100` if reference exists. */
+	score: number | null,
+	/**  Total scored tokens. */
+	n: number,
+	/**  Correct tokens. */
+	c: number,
+	/**  Substituted tokens. */
+	s: number,
+	/**  Missing tokens. */
+	d: number,
+	/**  Extra tokens. */
+	i: number,
+	/**  Total elapsed milliseconds. */
+	elapsedMs: number | null,
+};
+
+/**  Dictation session history item DTO (`T-407`). */
+export type DictationSessionViewDto = DictationSessionViewDto_Serialize | DictationSessionViewDto_Deserialize;
+
+/**  Dictation session history item DTO (`T-407`). */
+export type DictationSessionViewDto_Deserialize = {
+	/**  Session ULID. */
+	id: string,
+	/**  `"word" | "sentence" | "free"`. */
+	mode: string,
+	/**  `"in_progress" | "completed"`. */
+	status: string,
+	/**  Epoch start timestamp in seconds. */
+	startedAt: number | null,
+	/**  Epoch finish timestamp in seconds. */
+	finishedAt?: number | null,
+	/**  Completed report if available. */
+	report?: DictationReportDto_Deserialize | null,
+};
+
+/**  Dictation session history item DTO (`T-407`). */
+export type DictationSessionViewDto_Serialize = {
+	/**  Session ULID. */
+	id: string,
+	/**  `"word" | "sentence" | "free"`. */
+	mode: string,
+	/**  `"in_progress" | "completed"`. */
+	status: string,
+	/**  Epoch start timestamp in seconds. */
+	startedAt: number | null,
+	/**  Epoch finish timestamp in seconds. */
+	finishedAt: number | null,
+	/**  Completed report if available. */
+	report: DictationReportDto_Serialize | null,
 };
 
 /**  Dictation token diff item DTO. */
