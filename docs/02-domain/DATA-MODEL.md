@@ -168,3 +168,6 @@ course.ecw
 ### T-505b 实现备注
 - 新单句听写的 dictation_item.result_json 增加 focus。新整句跟读的 speaking_score.detail_json 包含 wordScores 和 focus，旧数组与局部录音保留原格式。缺少 focus 时不作为强化来源。
 - focus 保存提交标识 id、文本快照 text、参考错词或低分词 words，以及是否有多写词 extra。focus_review 返回可回练的最新未纠正条目，open_media 的 reviewId 兼容原有收藏标识及带 focus- 前缀的提交标识。
+
+### T-506b 学习首页统计快照（实现备注）
+`StudyStatsViewDto.days` 为按日期升序的七个三元组（本地学习日、是否打卡、有效毫秒），没有记录时为零。最近学习的 `recent` 最多三项，每项包含 path、quickHash、positionMs、durationMs。保存位置来自 playback_state，缺失时为零，限制在媒体时长内。均为只读投影，无数据库变更。

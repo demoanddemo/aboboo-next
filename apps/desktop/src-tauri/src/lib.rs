@@ -334,6 +334,20 @@ pub struct HardSentenceViewDto {
     pub changed: bool,
 }
 
+/// Recent lesson and saved position.
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct RecentLessonDto {
+    /// Location of the source file.
+    pub path: String,
+    /// Identity of the current media.
+    pub quick_hash: String,
+    /// Saved playback position.
+    pub position_ms: u32,
+    /// Media length.
+    pub duration_ms: u32,
+}
+
 /// Study statistics DTO.
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -349,11 +363,11 @@ pub struct StudyStatsViewDto {
     /// Consecutive checked days.
     pub streak: u32,
     /// Seven study dates ending today.
-    pub days: Vec<(String, bool)>,
+    pub days: Vec<(String, bool, u32)>,
     /// Today's active time by activity.
     pub activities: Vec<(String, u32)>,
     /// Last opened media with study history.
-    pub recent: Vec<String>,
+    pub recent: Vec<RecentLessonDto>,
     /// Number of checked-in days.
     pub checkin_days: u32,
     /// Whether today is checked in.
@@ -1843,13 +1857,26 @@ fn get_study_stats(
         checkin_days: u32::try_from(data.stats.checkin_days).unwrap_or(u32::MAX),
         checked_in_today: data.stats.checked_in_today,
         streak: data.streak,
-        days: data.days,
+        days: data
+            .days
+            .into_iter()
+            .map(|(date, done, ms)| (date, done, duration(ms)))
+            .collect(),
         activities: data
             .activities
             .into_iter()
             .map(|(k, ms)| (k, duration(ms)))
             .collect(),
-        recent: data.recent,
+        recent: data
+            .recent
+            .into_iter()
+            .map(|item| RecentLessonDto {
+                path: item.path,
+                quick_hash: item.quick_hash,
+                position_ms: duration(item.position_ms),
+                duration_ms: duration(item.duration_ms),
+            })
+            .collect(),
     })
 }
 

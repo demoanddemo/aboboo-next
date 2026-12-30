@@ -89,6 +89,18 @@ pub(crate) fn credit(
     Ok(())
 }
 
+/// LIB-031 / PLY-009. Media with actual study time.
+pub struct RecentLesson {
+    /// Location of the source file.
+    pub path: String,
+    /// Identity of the current media.
+    pub quick_hash: String,
+    /// Saved playback position.
+    pub position_ms: i64,
+    /// Media length.
+    pub duration_ms: i64,
+}
+
 /// Daily dashboard, excluding any artificial time for check-ins.
 pub struct Dashboard {
     /// Overall statistics.
@@ -101,10 +113,10 @@ pub struct Dashboard {
     pub goal_ms: u32,
     /// Current consecutive check-ins.
     pub streak: u32,
-    /// Last seven local study dates and completion flags.
-    pub days: Vec<(String, bool)>,
+    /// Last seven local study dates with check-in flags and active milliseconds.
+    pub days: Vec<(String, bool, i64)>,
     /// Recently opened files with study history.
-    pub recent: Vec<String>,
+    pub recent: Vec<RecentLesson>,
     /// Today's activity distribution.
     pub activities: Vec<(String, i64)>,
 }
@@ -151,18 +163,31 @@ fn summary(
     let mut dates = conn.prepare(
         "WITH RECURSIVE days(d) AS (SELECT date(?1,'-6 days') UNION ALL
         SELECT date(d,'+1 day') FROM days WHERE d<?1)
-        SELECT d,done_at IS NOT NULL FROM days LEFT JOIN checkin ON date=d ORDER BY d",
+        SELECT d,done_at IS NOT NULL,
+        COALESCE((SELECT SUM(active_ms) FROM study_log WHERE date=d),0)
+        FROM days LEFT JOIN checkin ON date=d ORDER BY d",
     )?;
     let days = dates
-        .query_map([day], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .query_map([day], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
         .collect::<Result<Vec<_>, _>>()?;
     let mut files = conn.prepare(
-        "SELECT m.path FROM media_file m JOIN workspace w ON w.media_id=m.id
-        JOIN study_log l ON l.workspace_id=w.id AND l.active_ms>0
-        GROUP BY m.id ORDER BY m.last_opened_at DESC LIMIT 3",
+        "SELECT m.path,m.quick_hash,max(0,min(COALESCE(p.pos_ms,0),m.duration_ms)),m.duration_ms
+        FROM media_file m JOIN workspace w ON w.id=(
+            SELECT x.id FROM workspace x WHERE x.media_id=m.id AND x.id IN(
+                SELECT workspace_id FROM study_log WHERE active_ms>0
+            ) ORDER BY x.updated_at DESC,x.id LIMIT 1)
+        LEFT JOIN playback_state p ON p.workspace_id=w.id
+        ORDER BY m.last_opened_at DESC,m.rowid DESC LIMIT 3",
     )?;
     let recent = files
-        .query_map([], |r| r.get(0))?
+        .query_map([], |r| {
+            Ok(RecentLesson {
+                path: r.get(0)?,
+                quick_hash: r.get(1)?,
+                position_ms: r.get(2)?,
+                duration_ms: r.get(3)?,
+            })
+        })?
         .collect::<Result<Vec<_>, _>>()?;
     Ok(Dashboard {
         recent,
@@ -327,8 +352,30 @@ mod tests {
         }
         let next = summary(&db, "2026-12-29", None, false)?;
         assert_eq!((next.today_ms, next.week_ms, next.streak), (0, 60000, 2));
-        assert_eq!(next.days.len(), 7);
+        assert_eq!(
+            next.days.iter().map(|d| d.2).collect::<Vec<_>>(),
+            [0, 0, 60000, 0, 60000, 60000, 0]
+        );
         assert_eq!(summary(&db, "2026-12-30", None, false)?.streak, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn lib_031_recent_lesson_and_daily_totals() -> Result<(), AppServiceError> {
+        let db = Storage::open_in_memory()?;
+        let day = "2026-12-31";
+        db.conn().execute_batch(
+            "INSERT INTO media_file VALUES('m','abc','lesson.wav',1,3000,'audio',1);
+        INSERT INTO workspace VALUES('w','m',NULL,'lesson','en',1);
+        INSERT INTO playback_state(workspace_id,pos_ms,repeat_mode) VALUES('w',1200,'marked');",
+        )?;
+        assert!(summary(&db, day, None, false)?.recent.is_empty());
+        credit(&db, day, Some("w"), "listen", 1000)?;
+        credit(&db, day, Some("w"), "speaking", 900)?;
+        let data = summary(&db, day, None, false)?;
+        assert_eq!(data.recent.len(), 1);
+        assert_eq!(data.recent[0].position_ms, 1200);
+        assert_eq!(data.days[6].2, 1900);
         Ok(())
     }
 }

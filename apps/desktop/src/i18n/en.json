@@ -5,7 +5,19 @@
     "ready": "Tauri 2 + React 19 workspace is ready",
     "languageToggle": "Switch language"
   },
+  "home": {
+    "resume": "Continue learning",
+    "start": "Get started",
+    "empty": "Open an audio or video file",
+    "hint": "Your recent lessons will appear here after practice.",
+    "live": "Your current session is still open.",
+    "saved": "Saved position {{time}}",
+    "back": "Back to listening",
+    "recent": "Recent lessons",
+    "trend": "Last seven days (min:sec)"
+  },
   "tabs": {
+    "home": "Home",
     "listen": "Listen & Segment",
     "dictation": "Dictation",
     "speaking": "Speaking",

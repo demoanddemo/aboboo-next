@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { commands, type StudyStatsViewDto } from "../../bindings.js";
 
-const elapsed = (ms: number) =>
+export const elapsed = (ms: number) =>
   `${String(Math.floor(ms / 60_000))}:${String(Math.floor(ms / 1000) % 60).padStart(2, "0")}`;
 
 // LIB-050/051. Calendar dates already account for the local 04:00 cutoff.
@@ -12,6 +12,7 @@ export function StudyProgress({ data, pending, onCheck }: {
   onCheck: () => void;
 }) {
   const { t } = useTranslation();
+  const peak = Math.max(1, ...data.days.map(day => day[2]));
   const remaining = Math.max(0, data.goalMs - data.todayMs);
   return <>
     <div className="flex items-end justify-between gap-2">
@@ -36,14 +37,20 @@ export function StudyProgress({ data, pending, onCheck }: {
       <span>{t("library.totalStudy", { mins: Math.floor(Number(data.totalActiveMs) / 60_000), days: data.checkinDays })}</span>
       <strong className="text-emerald-300">{t("study.streak", { days: data.streak })}</strong>
     </div>
+    <h3 className="text-xs font-medium text-zinc-300">{t("home.trend")}</h3>
     <div className="grid grid-cols-7 gap-1">
-      {data.days.map(([date, done]) => (
-        <time key={date} dateTime={date} title={date}
-          aria-label={date + " " + t(done ? "study.done" : "study.missed")}
-          className={`rounded-md border py-1 text-center text-xs tabular-nums ${done
-            ? "border-emerald-700 bg-emerald-950/40 text-emerald-300"
-            : "border-zinc-800 bg-zinc-950/40 text-zinc-400"}`}>
-          {date.slice(5).replace("-", "/")}<br />{done ? "✓" : "·"}
+      {data.days.map(([date, done, ms]) => (
+        <time key={date} dateTime={date} title={date + " · " + elapsed(ms)}
+          aria-label={[date, elapsed(ms), t(done ? "study.done" : "study.missed")].join(" ")}
+          className="flex flex-col items-center gap-1 text-[11px] tabular-nums text-zinc-400">
+          <span>{elapsed(ms)}</span>
+          <span className="flex h-12 w-5 items-end rounded-md bg-[var(--el-accent-soft)]">
+            <span className="w-full rounded-md bg-[var(--el-accent)]"
+              style={{ height: String(ms ? Math.max(4, ms / peak * 100) : 0) + "%" }} />
+          </span>
+          <span className={done ? "font-semibold text-emerald-300" : ""}>
+            {date.slice(5).replace("-", "/")}{done && " ✓"}
+          </span>
         </time>
       ))}
     </div>
@@ -55,8 +62,7 @@ export function StudyProgress({ data, pending, onCheck }: {
   </>;
 }
 
-export function StudyCard({ onOpen }: { onOpen: (path: string) => void }) {
-  const { t } = useTranslation();
+export function useStudyData() {
   const [data, setData] = useState<StudyStatsViewDto | null>(null);
   const [pending, setPending] = useState(false);
   const [failed, setFailed] = useState(false);
@@ -81,6 +87,17 @@ export function StudyCard({ onOpen }: { onOpen: (path: string) => void }) {
     const timer = window.setInterval(() => { void load(); }, 3000);
     return () => { window.clearInterval(timer); };
   }, [load]);
+  return { data, pending, failed, load };
+}
+
+export function StudyCard({ onOpen }: { onOpen: (path: string) => void }) {
+  const state = useStudyData();
+  return <StudyPanel {...state} onOpen={onOpen} />;
+}
+
+export function StudyPanel({ data, pending, failed, load, onOpen }:
+  ReturnType<typeof useStudyData> & { onOpen?: (path: string) => void }) {
+  const { t } = useTranslation();
   return <section className="flex flex-col gap-3 rounded-lg border border-zinc-800 bg-zinc-900/70 p-4">
     <div className="flex flex-wrap items-center justify-between gap-2">
       <h2 className="text-sm font-semibold text-zinc-200">{t("library.studyStats")}</h2>
@@ -96,9 +113,9 @@ export function StudyCard({ onOpen }: { onOpen: (path: string) => void }) {
     {failed && <p role="alert" className="text-xs text-rose-300">{t("study.error")}</p>}
     {data && <StudyProgress data={data} pending={pending} onCheck={() => { void load(null, true); }} />}
     <p className="text-xs text-zinc-400">{t("study.rule")}</p>
-    {data && data.recent.length > 0 && <div className="flex flex-wrap items-center gap-2 text-xs text-zinc-400">
+    {onOpen && data && data.recent.length > 0 && <div className="flex flex-wrap items-center gap-2 text-xs text-zinc-400">
       {t("study.resume")}
-      {data.recent.map(path => <button type="button" key={path} title={path}
+      {data.recent.map(({ path }) => <button type="button" key={path} title={path}
         onClick={() => { onOpen(path); }} className="max-w-36 truncate text-sky-300 hover:underline">
         {path.split(/[\\/]/).pop()}
       </button>)}

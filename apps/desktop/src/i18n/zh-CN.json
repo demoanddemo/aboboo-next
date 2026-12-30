@@ -5,7 +5,19 @@
     "ready": "Tauri 2 + React 19 工作台已就绪",
     "languageToggle": "切换语言"
   },
+  "home": {
+    "resume": "继续学习",
+    "start": "开始学习",
+    "empty": "打开第一份音频或视频",
+    "hint": "练习后，这里会显示最近学习的文件。",
+    "live": "已打开，可直接回到当前进度。",
+    "saved": "上次位置 {{time}}",
+    "back": "返回精听",
+    "recent": "最近学习",
+    "trend": "近七天学习时长（分:秒）"
+  },
   "tabs": {
+    "home": "首页",
     "listen": "精听与断句",
     "dictation": "听写训练",
     "speaking": "口语跟读",

@@ -1,3 +1,4 @@
+import { StudyHome } from "../features/library/StudyHome.js";
 import { useStudyClock } from "../features/library/useStudyClock.js";
 import { SubtitleSearch } from "../features/player/SubtitleSearch.js";
 import { SegmentMenu, useSegmentReview, type CutMenu } from "../features/player/SegmentReview.js";
@@ -9,6 +10,7 @@ import type { SegmentClickEvent, WaveformSegment, WaveformStyle } from "@echoloo
 import { adjustView, nudge, page, timestamp, WaveformCanvas, type ViewRange } from "@echoloop/waveform";
 import { listen } from "@tauri-apps/api/event";
 import {
+  House,
   AlignLeft,
   BookMarked,
   BookOpen,
@@ -43,7 +45,7 @@ import {
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   commands,
@@ -54,12 +56,15 @@ import {
 } from "../bindings.js";
 import { DictationPanel } from "../features/dictation/DictationPanel.js";
 import { WordLookupDrawer } from "../features/dict/WordLookupDrawer.js";
-import { LibraryPanel } from "../features/library/LibraryPanel.js";
 import { SettingsPanel } from "../features/settings/SettingsPanel.js";
 import { SpeakingPanel } from "../features/speaking/SpeakingPanel.js";
 import { ToolsPanel } from "../features/tools/ToolsPanel.js";
 
-type ActiveTab = "listen" | "dictation" | "speaking" | "tools" | "library" | "settings";
+const LibraryPanel = lazy(async () => ({
+  default: (await import("../features/library/LibraryPanel.js")).LibraryPanel,
+}));
+
+type ActiveTab = "home" | "listen" | "dictation" | "speaking" | "tools" | "library" | "settings";
 
 function formatIpcError(err: unknown): string {
   if (err instanceof Error) return err.message;
@@ -85,7 +90,7 @@ function formatMs(ms: number): string {
 export function App() {
   const { t, i18n } = useTranslation();
   const [retrySegment, setRetrySegment] = useState<string | null>(null);
-  const [activeTab, setActiveTab] = useState<ActiveTab>("listen");
+  const [activeTab, setActiveTab] = useState<ActiveTab>("home");
   useEffect(() => {
     if (activeTab !== "dictation") setRetrySegment(null);
   }, [activeTab]);
@@ -333,6 +338,7 @@ export function App() {
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent): void => {
       if (e.defaultPrevented || (e.code === "Escape" && (showSlideMode || showShortcuts || showWaveSettings))) return;
+      if (activeTab === "home") return;
       const target = e.target as HTMLElement | null;
       const targetIsInput =
         target !== null &&
@@ -675,9 +681,10 @@ export function App() {
           <p className="text-xs text-zinc-400">{t("app.subtitle")}</p>
         </div>
 
-        <nav className="el-group">
+        <nav className="el-group flex-wrap">
           {(
             [
+              ["home", House],
               ["listen", Headphones],
               ["dictation", PenLine],
               ["speaking", Mic],
@@ -788,7 +795,7 @@ export function App() {
         </div>
       </header>
 
-      {workspace !== null && (
+      {activeTab !== "home" && workspace !== null && (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-zinc-800/80 bg-zinc-900/50 px-3 py-2 text-xs">
           <div className="flex flex-wrap items-center gap-1.5">
             <span className="mr-1 font-medium text-zinc-400">五步闭环：</span>
@@ -960,14 +967,28 @@ export function App() {
         />
       )}
 
-      {activeTab === "library" && (
-        <LibraryPanel
-          loading={loading}
-          onPractice={(item, tab) => { void openPath(item.path, item.id, tab); }}
-          onOpenFromPlaylist={(path) => {
-            void openPath(path);
+      {activeTab === "home" && (
+        <StudyHome current={workspace} loading={loading}
+          onReturn={() => { setActiveTab("listen"); }}
+          onPick={() => {
+            void commands.pickMediaFile().then(picked => {
+              if (picked !== null) void openPath(picked);
+            }).catch(reportEditError);
           }}
-        />
+          onOpen={path => { void openPath(path); }}
+          onPractice={(item, tab) => { void openPath(item.path, item.id, tab); }} />
+      )}
+
+      {activeTab === "library" && (
+        <Suspense fallback={<p role="status">{t("tabs.library")}…</p>}>
+          <LibraryPanel
+            loading={loading}
+            onPractice={(item, tab) => { void openPath(item.path, item.id, tab); }}
+            onOpenFromPlaylist={(path) => {
+              void openPath(path);
+            }}
+          />
+        </Suspense>
       )}
 
       {activeTab === "settings" && (
@@ -2187,7 +2208,7 @@ export function App() {
           </>
         ))}
 
-      <footer className="mt-auto flex flex-wrap items-center justify-between gap-2 border-t border-zinc-800 pt-3 text-[11px] text-zinc-400">
+      {activeTab !== "home" && <footer className="mt-auto flex flex-wrap items-center justify-between gap-2 border-t border-zinc-800 pt-3 text-[11px] text-zinc-400">
         <div className="flex items-center gap-3">
           <span>
             {workspace !== null && workspace.segments.length > 0
@@ -2212,7 +2233,7 @@ export function App() {
             ? 快捷键速查
           </button>
         </div>
-      </footer>
+      </footer>}
 
       {showSlideMode && workspace !== null && (
         <div

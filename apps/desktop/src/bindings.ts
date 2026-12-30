@@ -576,6 +576,18 @@ export type PlaylistItemViewDto = {
 	path: string,
 };
 
+/**  Recent lesson and saved position. */
+export type RecentLessonDto = {
+	/**  Location of the source file. */
+	path: string,
+	/**  Identity of the current media. */
+	quickHash: string,
+	/**  Saved playback position. */
+	positionMs: number,
+	/**  Media length. */
+	durationMs: number,
+};
+
 /**  Active A-B region DTO. */
 export type RegionDto = {
 	/**  Inclusive start timestamp in milliseconds. */
@@ -673,11 +685,11 @@ export type StudyStatsViewDto = {
 	/**  Consecutive checked days. */
 	streak: number,
 	/**  Seven study dates ending today. */
-	days: ([string, boolean])[],
+	days: ([string, boolean, number])[],
 	/**  Today's active time by activity. */
 	activities: ([string, number])[],
 	/**  Last opened media with study history. */
-	recent: string[],
+	recent: RecentLessonDto[],
 	/**  Number of checked-in days. */
 	checkinDays: number,
 	/**  Whether today is checked in. */
