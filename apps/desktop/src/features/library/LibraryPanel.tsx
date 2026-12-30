@@ -1,3 +1,4 @@
+import { FocusPractice, type Practice } from "./FocusPractice.js";
 import { StudyCard } from "./StudyCard.js";
 import { Download, FolderSync, RefreshCw } from "lucide-react";
 import { useEffect, useState } from "react";
@@ -5,13 +6,14 @@ import { useTranslation } from "react-i18next";
 import {
   commands,
   type HardSentenceViewDto,
+  type FocusViewDto,
   type PlaylistItemViewDto,
   type VocabViewDto,
 } from "../../bindings.js";
 
 interface LibraryPanelProps {
   loading: boolean;
-  onPractice: (item: HardSentenceViewDto, tab: "listen" | "dictation" | "speaking") => void;
+  onPractice: Practice;
   onOpenFromPlaylist: (path: string) => void;
 }
 
@@ -19,6 +21,8 @@ export function LibraryPanel({ onOpenFromPlaylist, onPractice, loading }: Librar
   const { t } = useTranslation();
   const [playlist, setPlaylist] = useState<PlaylistItemViewDto[]>([]);
   const [vocab, setVocab] = useState<VocabViewDto[]>([]);
+  const [attempts, setAttempts] = useState<FocusViewDto[]>([]);
+  const [focusError, setFocusError] = useState(false);
   const [hardSentences, setHardSentences] = useState<HardSentenceViewDto[]>([]);
   // LIB-072: filters affect the displayed queue only.
   const [source, setSource] = useState("");
@@ -129,7 +133,8 @@ export function LibraryPanel({ onOpenFromPlaylist, onPractice, loading }: Librar
   useEffect(() => {
     void commands.getPlaylistEntries().then(setPlaylist);
     void commands.getVocabEntries().then(setVocab);
-    void commands.getHardSentences().then(setHardSentences);
+    void commands.getHardSentences().then(setHardSentences).catch(() => { setFocusError(true); });
+    void commands.focusReview().then(setAttempts).catch(() => { setFocusError(true); });
   }, []);
 
   const handleAddVocab = (): void => {
@@ -147,6 +152,8 @@ export function LibraryPanel({ onOpenFromPlaylist, onPractice, loading }: Librar
 
   return (
     <div className="flex flex-col gap-4">
+      {focusError && <p role="alert" className="text-sm text-amber-300">{t("focus.error")}</p>}
+      <FocusPractice attempts={attempts} saved={hardSentences} loading={loading} onPractice={onPractice} />
       {exportNote !== null && (
         <div className="rounded-lg border border-emerald-700/60 bg-emerald-950/30 px-3 py-2 text-xs text-emerald-300">
           {exportNote}

@@ -21,6 +21,7 @@ import {
 } from "../../bindings.js";
 
 interface DictationPanelProps {
+  retrySegment?: string | null;
   activeSegment: SegmentViewDto | null;
   segments: SegmentViewDto[];
   onReplay: () => void;
@@ -154,6 +155,7 @@ function formatEpoch(sec: number | null | undefined): string {
 }
 
 export function DictationPanel({
+  retrySegment = null,
   activeSegment,
   segments,
   onReplay,
@@ -196,7 +198,7 @@ export function DictationPanel({
     }
   });
 
-  const [liveCheck, setLiveCheck] = useState(true);
+  const [liveCheck, setLiveCheck] = useState(retrySegment === null);
   const [showRef, setShowRef] = useState(false);
   const [hintLevel, setHintLevel] = useState<0 | 1 | 2 | 3>(0);
   const [starredMsg, setStarredMsg] = useState(false);
@@ -210,7 +212,10 @@ export function DictationPanel({
   const clozeInputRef = useRef<HTMLInputElement | null>(null);
 
   const segId = activeSegment?.id ?? "";
-  const input = drafts[segId] ?? "";
+  // DCT-075: do not reveal or overwrite the ordinary draft during a retry.
+  const [retryInput, setRetryInput] = useState("");
+  const retry = retrySegment === segId;
+  const input = retry ? retryInput : drafts[segId] ?? "";
   const fullRefText = useMemo(
     () =>
       segments
@@ -311,10 +316,11 @@ export function DictationPanel({
         await commands.saveDictationItem(activeSid, targetSegId, typedText, attempts, elapsed);
         return activeSid;
       } catch {
+        setSessionNotice(t("focus.saveError"));
         return null;
       }
     },
-    [sessionId, mode],
+    [sessionId, mode, t],
   );
 
   const handleFinishSession = (): void => {
@@ -465,6 +471,7 @@ export function DictationPanel({
             <button
               type="button"
               onClick={() => {
+                if (mode !== "word") setSessionId(null);
                 setMode("word");
               }}
               className={`rounded px-2.5 py-1 ${
@@ -476,6 +483,7 @@ export function DictationPanel({
             <button
               type="button"
               onClick={() => {
+                if (mode !== "sentence") setSessionId(null);
                 setMode("sentence");
               }}
               className={`rounded px-2.5 py-1 ${
@@ -487,6 +495,7 @@ export function DictationPanel({
             <button
               type="button"
               onClick={() => {
+                if (mode !== "free") setSessionId(null);
                 setMode("free");
               }}
               className={`rounded px-2.5 py-1 ${
@@ -837,13 +846,15 @@ export function DictationPanel({
 
       {mode !== "word" && (
         <>
+          {retry && mode === "sentence" && <p className="text-xs text-sky-300">{t("focus.retry")}</p>}
           <textarea
             rows={mode === "sentence" ? 3 : 8}
             value={mode === "sentence" ? input : freeInput}
             onChange={(e) => {
               const val = e.target.value;
               if (mode === "sentence") {
-                setDrafts((prev) => ({ ...prev, [segId]: val }));
+                if (retry) setRetryInput(val);
+                else setDrafts((prev) => ({ ...prev, [segId]: val }));
               } else {
                 setFreeInput(val);
               }

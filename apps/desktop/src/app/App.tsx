@@ -84,7 +84,11 @@ function formatMs(ms: number): string {
 
 export function App() {
   const { t, i18n } = useTranslation();
+  const [retrySegment, setRetrySegment] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<ActiveTab>("listen");
+  useEffect(() => {
+    if (activeTab !== "dictation") setRetrySegment(null);
+  }, [activeTab]);
   const [mediaPath, setMediaPath] = useState("");
   const [workspace, setWorkspace] = useState<WorkspaceViewDto | null>(null);
   const [playback, setPlayback] = useState<PlaybackViewDto | null>(null);
@@ -253,6 +257,7 @@ export function App() {
       setPlayback(restored);
       const bms = await commands.getBookmarks();
       setBookmarks(bms);
+      setRetrySegment(reviewId && tab === "dictation" ? ws.currentSegmentId : null);
       setActiveTab(tab);
     } catch (err) {
       setErrorMsg(reviewId === null ? formatIpcError(err) :
@@ -882,6 +887,7 @@ export function App() {
 
       {activeTab === "dictation" && (
         <DictationPanel
+          retrySegment={retrySegment}
           activeSegment={activeSegment}
           segments={workspace?.segments ?? []}
           onReplay={() => {
