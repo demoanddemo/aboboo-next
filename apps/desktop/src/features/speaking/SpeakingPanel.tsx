@@ -101,6 +101,7 @@ export function SpeakingPanel({
   const [recording, setRecording] = useState(false);
   const [scoring, setScoring] = useState(false);
   const [shadowing, setShadowing] = useState(false);
+  const [savedId, setSavedId] = useState<string | null>(null);
   const [score, setScore] = useState<SpeakingScoreViewDto | null>(null);
   const [refWave, setRefWave] = useState<(number | null)[]>([]);
   const [words, setWords] = useState<WordTimingViewDto[]>([]);
@@ -760,6 +761,13 @@ export function SpeakingPanel({
       {score !== null && (
         <div className="flex flex-col gap-3 rounded-md border border-zinc-800 bg-zinc-950/70 p-3">
           <div className="flex flex-wrap items-center gap-3 rounded bg-zinc-950/50 px-3 py-2 text-xs text-zinc-300">
+            <button type="button" className="el-btn el-btn-sm el-btn-accent-soft"
+              disabled={savedId === activeSegment.id}
+              onClick={() => {
+                void commands.starHardSentence(activeSegment.id, activeSegment.text, "speaking")
+                  .then(() => { setSavedId(activeSegment.id); })
+                  .catch(() => { setErrMsg(t("library.saveFailed")); });
+              }}>{t(savedId === activeSegment.id ? "library.saved" : "library.save")}</button>
             <span>{t("speaking.playMine")}</span>
             <audio
               ref={userAudioRef}

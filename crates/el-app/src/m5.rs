@@ -317,3 +317,57 @@ pub fn get_study_stats(storage: &Storage, today: &str) -> Result<StudyStats, App
         checked_in_today,
     })
 }
+
+/// LIB-071/072: saved text and current source status for the review list.
+pub struct ReviewItem {
+    /// Saved entry identifier.
+    pub id: String,
+    /// Referenced segment.
+    pub segment_id: String,
+    /// Original sentence, retained even when deleted.
+    pub snapshot_text: String,
+    /// Original learning activity.
+    pub source: String,
+    /// Last known media path.
+    pub path: String,
+    /// Local calendar date of collection.
+    pub day: String,
+    /// The referenced sentence was edited or deleted.
+    pub changed: bool,
+    pub(crate) hash: String,
+    pub(crate) workspace: String,
+}
+
+/// Resolve one review request or list saved sentences in reverse time order.
+///
+/// # Errors
+/// Propagates database read errors.
+pub fn review_items(
+    storage: &Storage,
+    id: Option<&str>,
+) -> Result<Vec<ReviewItem>, AppServiceError> {
+    let mut stmt = storage.conn().prepare(
+        "SELECT h.id,h.segment_id,h.snapshot_text,h.source,m.path,
+                date(h.created_at,'unixepoch','localtime'),s.text IS NOT h.snapshot_text,
+                m.quick_hash,h.workspace_id
+         FROM hard_sentence h
+         JOIN workspace w ON w.id=h.workspace_id
+         JOIN media_file m ON m.id=w.media_id
+         LEFT JOIN segment s ON s.id=h.segment_id AND s.workspace_id=h.workspace_id
+         WHERE ?1 IS NULL OR h.id=?1 ORDER BY h.created_at DESC,h.id DESC",
+    )?;
+    let rows = stmt.query_map([id], |r| {
+        Ok(ReviewItem {
+            id: r.get(0)?,
+            segment_id: r.get(1)?,
+            snapshot_text: r.get(2)?,
+            source: r.get(3)?,
+            path: r.get(4)?,
+            day: r.get(5)?,
+            changed: r.get(6)?,
+            hash: r.get(7)?,
+            workspace: r.get(8)?,
+        })
+    })?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}

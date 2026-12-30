@@ -37,6 +37,9 @@ pub struct RepeatState {
     pub phase: Phase,
     /// Current segment ID (used in `Marked` mode and for `SegmentsChanged`).
     pub current_segment: Option<SegmentId>,
+    /// LIB-072 / TODO(Q-014): explicit review bypasses selection only on this sentence.
+    #[serde(skip)]
+    pub review_target: Option<SegmentId>,
     /// Active region (used in `Range` mode).
     pub region: Option<Region>,
     /// Zero-based pass index within `plan.passes`.
@@ -59,6 +62,7 @@ impl Default for RepeatState {
             loops: Loops::Count(1),
             phase: Phase::Idle,
             current_segment: None,
+            review_target: None,
             region: None,
             pass_index: 0,
             loop_index: 0,
@@ -226,6 +230,9 @@ pub fn step(
         }
     }
 
+    if next.mode != RepeatMode::Marked || next.current_segment != next.review_target {
+        next.review_target = None;
+    }
     (next, cmds)
 }
 
@@ -670,7 +677,10 @@ fn find_current_or_first_selected<'a>(
 ) -> Option<&'a el_model::Segment> {
     let segs = ctx.segments.as_slice();
     if let Some(id) = state.current_segment {
-        if let Some(found) = segs.iter().find(|s| s.id == id && s.selected) {
+        if let Some(found) = segs
+            .iter()
+            .find(|s| s.id == id && (s.selected || state.review_target == Some(id)))
+        {
             return Some(found);
         }
     }

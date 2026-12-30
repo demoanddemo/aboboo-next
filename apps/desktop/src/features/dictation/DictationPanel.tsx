@@ -751,14 +751,14 @@ export function DictationPanel({
                 <button
                   type="button"
                   onClick={() => {
-                    void commands.starHardSentence(activeSegment.id, activeSegment.text).then(() => {
+                    void commands.starHardSentence(activeSegment.id, activeSegment.text, "dictation").then(() => {
                       setStarredMsg(true);
                     });
                   }}
                   className="el-btn el-btn-amber h-9 px-3 text-xs"
                 >
                   <Star className="h-3.5 w-3.5" strokeWidth={1.85} />
-                  {starredMsg ? "已加入难句库 ✓" : "加入难句库"}
+                  {starredMsg ? t("library.saved") : t("library.save")}
                 </button>
               </div>
               {clozeFeedback !== null && (
@@ -876,14 +876,14 @@ export function DictationPanel({
               <button
                 type="button"
                 onClick={() => {
-                  void commands.starHardSentence(activeSegment.id, activeSegment.text).then(() => {
+                  void commands.starHardSentence(activeSegment.id, activeSegment.text, "dictation").then(() => {
                     setStarredMsg(true);
                   });
                 }}
                 className="el-btn el-btn-amber h-9 px-3 text-xs"
               >
                 <Star className="h-3.5 w-3.5" strokeWidth={1.85} />
-                {starredMsg ? "已加入难句库 ✓" : "加入难句库"}
+                {starredMsg ? t("library.saved") : t("library.save")}
               </button>
             )}
             {result !== null && (

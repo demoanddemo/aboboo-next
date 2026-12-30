@@ -10,14 +10,23 @@ import {
 } from "../../bindings.js";
 
 interface LibraryPanelProps {
+  loading: boolean;
+  onPractice: (item: HardSentenceViewDto, tab: "listen" | "dictation" | "speaking") => void;
   onOpenFromPlaylist: (path: string) => void;
 }
 
-export function LibraryPanel({ onOpenFromPlaylist }: LibraryPanelProps) {
+export function LibraryPanel({ onOpenFromPlaylist, onPractice, loading }: LibraryPanelProps) {
   const { t } = useTranslation();
   const [playlist, setPlaylist] = useState<PlaylistItemViewDto[]>([]);
   const [vocab, setVocab] = useState<VocabViewDto[]>([]);
   const [hardSentences, setHardSentences] = useState<HardSentenceViewDto[]>([]);
+  // LIB-072: filters affect the displayed queue only.
+  const [source, setSource] = useState("");
+  const [file, setFile] = useState("");
+  const [day, setDay] = useState("");
+  const sourceName = (key: string) => t(`library.source_${key}`);
+  const visible = hardSentences.filter(h => (!source || h.source === source)
+    && (!file || h.path === file) && (!day || h.day === day));
   const [stats, setStats] = useState<StudyStatsViewDto | null>(null);
   const [word, setWord] = useState("");
   const [context, setContext] = useState("");
@@ -317,42 +326,56 @@ export function LibraryPanel({ onOpenFromPlaylist }: LibraryPanelProps) {
             </button>
           </div>
         </div>
-        <ul className="flex max-h-56 flex-col gap-1 overflow-y-auto text-xs">
-          {hardSentences.map((h) => {
-            const stageIdx = reviewStages[h.id] ?? 0;
-            const intervalDays = REVIEW_INTERVALS[stageIdx] ?? 1;
-            return (
-              <li
-                key={h.id}
-                className="flex flex-wrap items-center justify-between gap-2 rounded bg-zinc-950/60 px-2 py-1.5 text-zinc-300"
-              >
-                <span className="flex-1">{h.snapshotText}</span>
-                <div className="flex shrink-0 items-center gap-1.5 text-[11px]">
-                  <span className="rounded bg-zinc-800 px-1.5 py-0.5 text-zinc-400">
-                    第 {intervalDays} 天间隔
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      updateReviewStage(h.id, true);
-                    }}
-                    className="rounded border border-emerald-700/70 px-1.5 py-0.5 text-emerald-300 hover:bg-emerald-950/40"
-                  >
-                    已听懂 ✓
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      updateReviewStage(h.id, false);
-                    }}
-                    className="rounded border border-amber-700/70 px-1.5 py-0.5 text-amber-300 hover:bg-amber-950/40"
-                  >
-                    重练 ↺
-                  </button>
-                </div>
-              </li>
-            );
-          })}
+        <div className="mb-3 flex flex-wrap gap-2 text-xs">
+          <select aria-label={t("library.allSources")} value={source}
+            onChange={(event) => { setSource(event.target.value); }}
+            className="rounded border border-zinc-700 bg-zinc-900 px-2 py-1.5">
+            <option value="">{t("library.allSources")}</option>
+            {["manual", "dictation", "speaking"].map(key =>
+              <option key={key} value={key}>{sourceName(key)}</option>)}
+          </select>
+          <select aria-label={t("library.allFiles")} value={file}
+            onChange={(event) => { setFile(event.target.value); }}
+            className="min-w-0 max-w-52 rounded border border-zinc-700 bg-zinc-900 px-2 py-1.5">
+            <option value="">{t("library.allFiles")}</option>
+            {[...new Set(hardSentences.map(h => h.path))].map(path =>
+              <option key={path} value={path} title={path}>{path}</option>)}
+          </select>
+          <select aria-label={t("library.allDays")} value={day}
+            onChange={(event) => { setDay(event.target.value); }}
+            className="rounded border border-zinc-700 bg-zinc-900 px-2 py-1.5">
+            <option value="">{t("library.allDays")}</option>
+            {[...new Set(hardSentences.map(h => h.day))].map(date =>
+              <option key={date} value={date}>{date}</option>)}
+          </select>
+        </div>
+        {visible.length === 0 && <p className="py-4 text-center text-xs text-zinc-400">
+          {t(hardSentences.length === 0 ? "library.noSaved" : "library.noMatches")}
+        </p>}
+        <ul className="flex max-h-80 flex-col gap-2 overflow-y-auto">
+          {visible.map((h) => (
+            <li key={h.id} className="rounded-lg border border-zinc-800 bg-zinc-950/60 p-3">
+              <div className="flex items-center gap-2 text-[11px] text-zinc-400">
+                <span className="shrink-0 text-sky-300">{sourceName(h.source)}</span>
+                <span className="truncate" title={h.path}>{h.path.split(/[\\/]/).pop()}</span>
+                <time className="ml-auto shrink-0">{h.day}</time>
+              </div>
+              <p className="my-2 break-words text-sm leading-relaxed text-zinc-100">{h.snapshotText || t("player.noText")}</p>
+              {h.changed ? <p className="text-xs text-amber-300">{t("library.changed")}</p> :
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  {(["listen", "dictation", "speaking"] as const).map(tab => (
+                    <button type="button" key={tab} disabled={loading}
+                      className={tab === "listen" ? "el-btn el-btn-sm el-btn-accent-soft" : "el-btn el-btn-sm"}
+                      onClick={() => { onPractice(h, tab); }}>{t(`library.practice_${tab}`)}</button>
+                  ))}
+                  <span className="ml-auto text-zinc-400">{t("library.interval", { days: REVIEW_INTERVALS[reviewStages[h.id] ?? 0] ?? 1 })}</span>
+                  <button type="button" disabled={loading} className="el-btn el-btn-sm text-emerald-300"
+                    onClick={() => { updateReviewStage(h.id, true); }}>{t("library.understood")}</button>
+                  <button type="button" disabled={loading} className="el-btn el-btn-sm text-amber-300"
+                    onClick={() => { updateReviewStage(h.id, false); onPractice(h, "dictation"); }}>{t("library.retryDictation")}</button>
+                </div>}
+            </li>
+          ))}
         </ul>
       </section>
       </div>

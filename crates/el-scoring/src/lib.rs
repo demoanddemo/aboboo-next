@@ -19,7 +19,7 @@ pub enum ScoringTier {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PhonemeScore {
-    /// IPA / ARPAbet phoneme label.
+    /// IPA / `ARPAbet` phoneme label.
     pub phoneme: String,
     /// Score (`0.0..=100.0`).
     pub score: f32,
@@ -197,9 +197,8 @@ pub fn word_to_phonemes(word: &str) -> Vec<String> {
                 b'i' => "ɪ",
                 b'o' => "ɒ",
                 b'u' => "ʌ",
-                b'c' => "k",
+                b'c' | b'q' => "k",
                 b'j' => "dʒ",
-                b'q' => "k",
                 b'x' => "ks",
                 b'y' => "j",
                 _ => &clean[i..=i],
@@ -223,7 +222,11 @@ fn slice_rms(samples: &[f32]) -> f32 {
 
 /// Computes per-word and per-phoneme pronunciation scores by aligning each word's time window
 /// against the user's recording (`T-604`, `T-605`).
-#[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+#[allow(
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss
+)]
 pub fn score_words(
     reference_16khz: &[f32],
     user_16khz: &[f32],
@@ -271,13 +274,17 @@ pub fn score_words(
         let ph_count = ph_labels.len().max(1);
         let mut phonemes = Vec::with_capacity(ph_labels.len());
         for (p_idx, ph) in ph_labels.into_iter().enumerate() {
-            let ps_r = (p_idx * r_slice.len()) / ph_count;
-            let pe_r = (((p_idx + 1) * r_slice.len()) / ph_count).max(ps_r).min(r_slice.len());
-            let ps_u = (p_idx * u_slice.len()) / ph_count;
-            let pe_u = (((p_idx + 1) * u_slice.len()) / ph_count).max(ps_u).min(u_slice.len());
-            let pr = slice_rms(&r_slice[ps_r..pe_r]) / ref_global_rms;
-            let pu = slice_rms(&u_slice[ps_u..pe_u]) / usr_global_rms;
-            let local_match = if slice_rms(&u_slice[ps_u..pe_u]) < 0.003 {
+            let reference_start = (p_idx * r_slice.len()) / ph_count;
+            let reference_end = (((p_idx + 1) * r_slice.len()) / ph_count)
+                .max(reference_start)
+                .min(r_slice.len());
+            let user_start = (p_idx * u_slice.len()) / ph_count;
+            let user_end = (((p_idx + 1) * u_slice.len()) / ph_count)
+                .max(user_start)
+                .min(u_slice.len());
+            let pr = slice_rms(&r_slice[reference_start..reference_end]) / ref_global_rms;
+            let pu = slice_rms(&u_slice[user_start..user_end]) / usr_global_rms;
+            let local_match = if slice_rms(&u_slice[user_start..user_end]) < 0.003 {
                 20.0_f32
             } else {
                 let r = (pu / pr.max(0.05)).clamp(0.0, 4.0);
@@ -358,6 +365,6 @@ mod tests {
         assert_eq!(scored.len(), 2);
         assert!(scored[0].score > 75.0);
         assert!(scored[1].score < 40.0);
-        assert!(!scored[0].phonemes.is_empty());
+        assert_ne!(scored[0].phonemes.len(), 0);
     }
 }

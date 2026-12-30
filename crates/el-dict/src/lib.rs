@@ -337,7 +337,12 @@ impl DictDb {
 
 fn normalize_ipa_subseq(raw: &str) -> String {
     raw.chars()
-        .filter(|c| !matches!(c, '/' | '[' | ']' | 'ˈ' | 'ˌ' | 'ː' | ':' | ' ' | '-' | '\'' | '.'))
+        .filter(|c| {
+            !matches!(
+                c,
+                '/' | '[' | ']' | 'ˈ' | 'ˌ' | 'ː' | ':' | ' ' | '-' | '\'' | '.'
+            )
+        })
         .flat_map(char::to_lowercase)
         .collect()
 }

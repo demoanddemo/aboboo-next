@@ -66,6 +66,9 @@ pub enum AppServiceError {
     /// Filesystem I/O error.
     #[error("io error: {0}")]
     Io(#[from] std::io::Error),
+    /// LIB-071: saved sentence no longer matches its source.
+    #[error("saved sentence source changed")]
+    ReviewChanged,
     /// No media workspace is currently open.
     #[error("no active media session")]
     NoActiveSession,
@@ -253,7 +256,32 @@ impl AppService {
         media_path: &Path,
         headless: bool,
     ) -> Result<WorkspaceSnapshot, AppServiceError> {
-        self.open_media_with_output(media_path, |reader| {
+        self.open_target(media_path, headless, None)
+    }
+
+    /// LIB-072: open the verified original sentence, paused at its start.
+    ///
+    /// # Errors
+    /// Returns a source mismatch or ordinary media open error.
+    pub fn open_review(
+        &mut self,
+        id: &str,
+        headless: bool,
+    ) -> Result<WorkspaceSnapshot, AppServiceError> {
+        let target = m5::review_items(&self.storage, Some(id))?
+            .pop()
+            .filter(|item| !item.changed)
+            .ok_or(AppServiceError::ReviewChanged)?;
+        self.open_target(Path::new(&target.path), headless, Some(&target))
+    }
+
+    fn open_target(
+        &mut self,
+        media_path: &Path,
+        headless: bool,
+        target: Option<&m5::ReviewItem>,
+    ) -> Result<WorkspaceSnapshot, AppServiceError> {
+        self.open_media_with_output(media_path, target, |reader| {
             if headless {
                 Ok(None)
             } else {
@@ -262,9 +290,43 @@ impl AppService {
         })
     }
 
+    fn playback_start(
+        &self,
+        saved: Option<persistence::PlaybackResume>,
+        segments: &SegmentList,
+        workspace: &str,
+        target: Option<&m5::ReviewItem>,
+    ) -> Result<persistence::PlaybackResume, AppServiceError> {
+        let mut resume = saved.unwrap_or_else(|| {
+            let defaults = self.storage.get_settings().unwrap_or_default().playback;
+            persistence::PlaybackResume {
+                pos_ms: Ms(0),
+                segment_id: None,
+                repeat_mode: RepeatMode::from_name(&defaults.default_repeat_mode),
+                rate: defaults.default_rate,
+                volume: defaults.default_volume,
+            }
+        });
+        if let Some(item) = target {
+            let id = parse_segment_id(&item.segment_id)?;
+            let segment = segments
+                .as_slice()
+                .iter()
+                .find(|s| workspace == item.workspace && s.id == id && s.text == item.snapshot_text)
+                .ok_or(AppServiceError::ReviewChanged)?;
+            resume.pos_ms = segment.start;
+            resume.segment_id = Some(id);
+            resume.repeat_mode = RepeatMode::Marked;
+        } else if resume.segment_id.is_none() {
+            resume.segment_id = segments.as_slice().first().map(|s| s.id);
+        }
+        Ok(resume)
+    }
+
     fn open_media_with_output(
         &mut self,
         media_path: &Path,
+        target: Option<&m5::ReviewItem>,
         open_output: impl FnOnce(PcmCacheReader) -> Result<Option<CpalOutput>, EngineError>,
     ) -> Result<WorkspaceSnapshot, AppServiceError> {
         let pcm_dir = self.data_dir.join("cache").join("pcm");
@@ -272,6 +334,9 @@ impl AppService {
         fs::create_dir_all(&peaks_dir)?;
 
         let info = decode_to_pcm_cache(media_path, &pcm_dir, 1, None)?;
+        if target.is_some_and(|item| item.hash != info.quick_hash) {
+            return Err(AppServiceError::ReviewChanged);
+        }
         let reader = PcmCacheReader::open(&info.pcm_path)?;
         let header = reader.header();
         let sample_rate = SampleRate(header.sample_rate);
@@ -302,36 +367,30 @@ impl AppService {
             loaded.segments,
         )?;
 
-        let first_seg_id = segments.as_slice().first().map(|s| s.id);
-        let settings = self.storage.get_settings().unwrap_or_default();
-
-        let (resume_pos, resume_seg, resume_mode, resume_rate, resume_vol) =
-            if let Some(r) = loaded.resume {
-                (
-                    r.pos_ms,
-                    r.segment_id.or(first_seg_id),
-                    r.repeat_mode,
-                    r.rate,
-                    r.volume,
-                )
-            } else {
-                (
-                    Ms(0),
-                    first_seg_id,
-                    RepeatMode::from_name(&settings.playback.default_repeat_mode),
-                    settings.playback.default_rate,
-                    settings.playback.default_volume,
-                )
-            };
+        let persistence::PlaybackResume {
+            pos_ms: resume_pos,
+            segment_id: resume_seg,
+            repeat_mode: resume_mode,
+            rate: resume_rate,
+            volume: resume_vol,
+        } = self.playback_start(loaded.resume, &segments, &loaded.workspace_id, target)?;
 
         // PLY-007, TODO(Q-006): preserve editing when the default device is unavailable.
-        let (output, output_error) = match open_output(reader) {
+        let (mut output, output_error) = match open_output(reader) {
             Ok(device) => (device, None),
             Err(err) => (None, Some(err.to_string())),
         };
 
+        if let Some(out) = &mut output {
+            let frame = resume_pos.to_frames(sample_rate).0;
+            let _ = out.cmd_tx.push(TransportCmd::Seek { frame });
+            out.telemetry
+                .position_frame
+                .store(frame, std::sync::atomic::Ordering::Relaxed);
+        }
         let (plan, loops) = repeat_plans::restore(&self.storage, &loaded.workspace_id)?;
         let repeat_state = RepeatState {
+            review_target: target.and(resume_seg),
             plan,
             loops,
             mode: resume_mode,
@@ -1112,7 +1171,7 @@ impl AppService {
             .storage
             .conn()
             .query_row(
-                "SELECT media_path FROM workspace WHERE id = ?1",
+                "SELECT m.path FROM workspace w JOIN media_file m ON m.id=w.media_id WHERE w.id = ?1",
                 [ws_id],
                 |r| r.get(0),
             )
@@ -1304,7 +1363,7 @@ impl AppService {
             .as_ref()
             .ok_or(AppServiceError::NoActiveSession)?;
         let media_path_str: String = self.storage.conn().query_row(
-            "SELECT media_path FROM workspace WHERE id = ?1",
+            "SELECT m.path FROM workspace w JOIN media_file m ON m.id=w.media_id WHERE w.id = ?1",
             [&session.workspace_id],
             |r| r.get(0),
         )?;
@@ -1683,6 +1742,9 @@ impl AppService {
             .session
             .as_mut()
             .ok_or(AppServiceError::NoActiveSession)?;
+        if session.repeat_state.review_target == Some(target_id) {
+            session.repeat_state.review_target = None;
+        }
         if !session.segments.set_segment_selected(target_id, selected) {
             return Err(ModelError::NotFound.into());
         }
@@ -1703,6 +1765,7 @@ impl AppService {
             .session
             .as_mut()
             .ok_or(AppServiceError::NoActiveSession)?;
+        session.repeat_state.review_target = None;
         session.segments.set_all_selected(selected);
         persistence::save_segments(&mut self.storage, &session.workspace_id, &session.segments)?;
         Ok(segments_to_dtos(&session.segments))
@@ -2480,6 +2543,67 @@ mod tests {
     use tempfile::tempdir;
 
     #[test]
+    fn at_lib_006_snapshot_survives_changed_and_deleted_source(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempdir()?;
+        let path = dir.path().join("review.wav");
+        let mut writer = WavWriter::create(
+            &path,
+            WavSpec {
+                channels: 1,
+                sample_rate: 8000,
+                bits_per_sample: 16,
+                sample_format: SampleFormat::Int,
+            },
+        )?;
+        for _ in 0..16000 {
+            writer.write_sample(1200_i16)?;
+        }
+        writer.finalize()?;
+        fs::write(path.with_extension("lrc"), "[00:00.00]One\n[00:01.00]Two\n")?;
+        let mut svc = AppService::new_in_memory(dir.path().join("data"))?;
+        let ws = svc.open_media(&path, true)?;
+        let seg = &ws.segments[1];
+        let saved = m5::add_hard_sentence(
+            svc.storage(),
+            svc.active_workspace_id().ok_or("workspace")?,
+            &seg.id,
+            &seg.text,
+            m5::HardSentenceSource::Speaking,
+        )?;
+        let items = m5::review_items(svc.storage(), None)?;
+        assert_eq!(items[0].source, "speaking");
+        assert!(!items[0].changed);
+        // LIB-072: practice an unmarked sentence without changing its saved marker.
+        svc.set_segment_selected(&seg.id, false)?;
+        let review = svc.open_review(&saved.id, true)?;
+        assert!(!review.segments[1].selected);
+        assert_eq!(svc.active_media_path(), Some(path.clone()));
+        assert_eq!(review.current_segment_id.as_ref(), Some(&seg.id));
+        assert_eq!(review.repeat_mode, RepeatMode::Marked);
+        let playback = svc.poll_playback().ok_or("playback")?;
+        assert_eq!(playback.pos_ms, 1000);
+        assert!(!playback.is_playing);
+        let playing = svc.dispatch_action(Action::TransportToggle)?;
+        assert_eq!(playing.current_segment_id.as_ref(), Some(&seg.id));
+        assert_eq!(playing.pos_ms, 1000);
+        for sql in [
+            "UPDATE segment SET text='Edited' WHERE id=?1",
+            "DELETE FROM segment WHERE id=?1",
+        ] {
+            svc.storage().conn().execute(sql, [&seg.id])?;
+            let items = m5::review_items(svc.storage(), None)?;
+            assert_eq!(items[0].snapshot_text, "Two");
+            assert!(items[0].changed);
+            assert!(matches!(
+                svc.open_review(&saved.id, true),
+                Err(AppServiceError::ReviewChanged)
+            ));
+        }
+        Ok(())
+    }
+
+    #[test]
     fn opens_wav_with_same_name_lrc_and_generates_peaks() -> Result<(), Box<dyn std::error::Error>>
     {
         let dir = tempdir()?;
@@ -2520,7 +2644,7 @@ mod tests {
         svc.open_media(&wav_path, true)?;
         assert!(fs::read(&peaks)? == good);
         // PLY-007: keep the document editable if the audio device cannot start.
-        let ws = svc.open_media_with_output(&wav_path, |_| {
+        let ws = svc.open_media_with_output(&wav_path, None, |_| {
             Err(EngineError::Io(std::io::Error::other("device unavailable")))
         })?;
         assert!(ws
@@ -3040,6 +3164,7 @@ mod tests {
             &svc.data_dir,
             &session.workspace_id,
             &ws.segments[0].id,
+            seg,
             &session.pcm_path,
             seg.start,
             seg.end,

@@ -153,3 +153,6 @@ course.ecw
 实现备注（T-702a，CWE-010）：精听校订的 edit_subtitle 请求包含句段 ID、原文和译文的前值与新值。服务检查前值，防止过期草稿覆盖新内容。校订写入 segment 与 segment_edit_log 的同一事务。仅译文变化保留逐词时间，原文改变时清除该句旧的逐词时间。word_timing.source 保留 enhanced_lrc、asr、estimated、forced_align，未识别值沿用旧的 forced_align 读取行为。无表结构变更。
 
 实现备注（T-203b、T-702b）：review_segments 返回按时间排列的句段 ID 和 short/long 提示。pause_centers 返回毫秒数组。search_subtitles 的 expected 为空值时仅返回匹配句的变更预览。确认时传入按顺序排列的原始 ID、原文和译文，服务端重新匹配并核对前值，整批只产生一个可逆 EditOp。不变更数据库结构。
+
+### T-505a 实现备注（LIB-070–072）
+`star_hard_sentence` 接受 manual、dictation、speaking 来源。难句列表增加 source、path、day（本地收藏日期）、changed。调用 `open_media` 时传入可空的 reviewId，有值时以数据库中的路径和句段为准，普通打开传 null。未改存储结构。

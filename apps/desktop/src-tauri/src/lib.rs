@@ -13,9 +13,8 @@ use el_app::m3::{
     PlaylistKind,
 };
 use el_app::m5::{
-    add_hard_sentence, get_study_stats as m5_get_study_stats,
-    list_hard_sentences as m5_list_hard_sentences, list_vocab as m5_list_vocab,
-    log_study_and_checkin, upsert_vocab, HardSentenceSource,
+    add_hard_sentence, get_study_stats as m5_get_study_stats, list_vocab as m5_list_vocab,
+    log_study_and_checkin, review_items, upsert_vocab, HardSentenceSource,
 };
 use el_app::{AppService, AppServiceError, PlaybackSnapshot, SegmentDto, WorkspaceSnapshot};
 use el_dictation::{
@@ -47,6 +46,13 @@ pub struct AppError {
 
 impl From<AppServiceError> for AppError {
     fn from(err: AppServiceError) -> Self {
+        if matches!(err, AppServiceError::ReviewChanged) {
+            return Self {
+                code: "REVIEW_CHANGED".into(),
+                message_key: "library.changed".into(),
+                detail: None,
+            };
+        }
         Self {
             code: "APP_ERROR".to_string(),
             message_key: "errors.generic".to_string(),
@@ -317,6 +323,14 @@ pub struct HardSentenceViewDto {
     pub segment_id: String,
     /// Snapshot text.
     pub snapshot_text: String,
+    /// Collection activity.
+    pub source: String,
+    /// Current media location.
+    pub path: String,
+    /// Local date.
+    pub day: String,
+    /// Source sentence missing or edited.
+    pub changed: bool,
 }
 
 /// Study statistics DTO.
@@ -461,6 +475,7 @@ fn app_health() -> HealthStatus {
 async fn open_media(
     state: State<'_, ManagedApp>,
     path: String,
+    review_id: Option<String>,
 ) -> Result<WorkspaceViewDto, AppError> {
     let app = Arc::clone(&state.0);
     let ws = tauri::async_runtime::spawn_blocking(move || {
@@ -469,8 +484,11 @@ async fn open_media(
             message_key: "errors.statePoisoned".to_string(),
             detail: None,
         })?;
-        svc.open_media(Path::new(&path), false)
-            .map_err(AppError::from)
+        match review_id {
+            Some(id) => svc.open_review(&id, false),
+            None => svc.open_media(Path::new(&path), false),
+        }
+        .map_err(AppError::from)
     })
     .await
     .map_err(|e| AppError {
@@ -798,6 +816,18 @@ fn apply_auto_segment(
     Ok(segs.into_iter().map(seg_dto_to_view).collect())
 }
 
+fn low_vocab_words(state: &State<'_, ManagedApp>) -> std::collections::HashSet<String> {
+    lock_app(state)
+        .ok()
+        .and_then(|svc| m5_list_vocab(svc.storage(), None).ok())
+        .map_or_default(|list| {
+            list.into_iter()
+                .filter(|v| v.level <= 2)
+                .flat_map(|v| [v.word.to_ascii_lowercase(), v.lemma.to_ascii_lowercase()])
+                .collect()
+        })
+}
+
 #[tauri::command]
 fn check_dictation_sentence(
     state: State<'_, ManagedApp>,
@@ -818,17 +848,7 @@ fn check_dictation_sentence(
         .filter(|p| p.exists())
         .and_then(|p| el_dict::DictDb::open(&p).ok());
 
-    let low_vocab: std::collections::HashSet<String> = lock_app(&state)
-        .ok()
-        .and_then(|svc| m5_list_vocab(svc.storage(), None).ok())
-        .map(|list| {
-            list.into_iter()
-                .filter(|v| v.level <= 2)
-                .flat_map(|v| [v.word.to_ascii_lowercase(), v.lemma.to_ascii_lowercase()])
-                .collect()
-        })
-        .unwrap_or_default();
-
+    let low_vocab = low_vocab_words(&state);
     let effective_vocab_size = vocab_size.unwrap_or(el_diag::DEFAULT_VOCAB_SIZE);
     let diag = el_diag::diagnose_alignment(
         &res,
@@ -952,10 +972,7 @@ fn report_to_dto(r: el_app::dictation::DictationReport) -> DictationReportDto {
 }
 
 #[tauri::command]
-fn start_dictation_session(
-    state: State<'_, ManagedApp>,
-    mode: String,
-) -> Result<String, AppError> {
+fn start_dictation_session(state: State<'_, ManagedApp>, mode: String) -> Result<String, AppError> {
     let svc = lock_app(&state)?;
     let ws_id = svc
         .active_workspace_id()
@@ -1124,10 +1141,8 @@ fn collect_media_in_dir(dir: &Path, depth: usize, out: &mut Vec<std::path::PathB
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
-    let mut paths: Vec<std::path::PathBuf> = entries
-        .filter_map(Result::ok)
-        .map(|e| e.path())
-        .collect();
+    let mut paths: Vec<std::path::PathBuf> =
+        entries.filter_map(Result::ok).map(|e| e.path()).collect();
     paths.sort();
     for p in paths {
         if p.is_dir() {
@@ -1244,6 +1259,7 @@ fn star_hard_sentence(
     state: State<'_, ManagedApp>,
     segment_id: String,
     text: String,
+    source: String,
 ) -> Result<Vec<HardSentenceViewDto>, AppError> {
     let svc = lock_app(&state)?;
     let ws_id = svc
@@ -1254,29 +1270,33 @@ fn star_hard_sentence(
         ws_id,
         &segment_id,
         &text,
-        HardSentenceSource::Manual,
+        match source.as_str() {
+            "dictation" => HardSentenceSource::Dictation,
+            "speaking" => HardSentenceSource::Speaking,
+            _ => HardSentenceSource::Manual,
+        },
     )?;
-    let list = m5_list_hard_sentences(svc.storage())?;
-    Ok(list
-        .into_iter()
-        .map(|h| HardSentenceViewDto {
-            id: h.id,
-            segment_id: h.segment_id,
-            snapshot_text: h.snapshot_text,
-        })
-        .collect())
+    review_list(&svc)
 }
 
 #[tauri::command]
 fn get_hard_sentences(state: State<'_, ManagedApp>) -> Result<Vec<HardSentenceViewDto>, AppError> {
     let svc = lock_app(&state)?;
-    let list = m5_list_hard_sentences(svc.storage())?;
+    review_list(&svc)
+}
+
+fn review_list(svc: &AppService) -> Result<Vec<HardSentenceViewDto>, AppError> {
+    let list = review_items(svc.storage(), None)?;
     Ok(list
         .into_iter()
         .map(|h| HardSentenceViewDto {
             id: h.id,
             segment_id: h.segment_id,
             snapshot_text: h.snapshot_text,
+            path: h.path,
+            source: h.source,
+            day: h.day,
+            changed: h.changed,
         })
         .collect())
 }
@@ -2002,8 +2022,8 @@ fn serve_el_protocol(
         .filter(|s| !s.is_empty())
         .collect();
 
-    let is_media_req = uri.host() == Some("media")
-        || (segments.len() >= 2 && segments[0] == "media");
+    let is_media_req =
+        uri.host() == Some("media") || (segments.len() >= 2 && segments[0] == "media");
     if is_media_req {
         return serve_active_media(app, request);
     }
@@ -2131,10 +2151,7 @@ fn serve_active_media(
     };
 
     let max_chunk: u64 = 2 * 1024 * 1024;
-    let range_hdr = request
-        .headers()
-        .get("range")
-        .and_then(|v| v.to_str().ok());
+    let range_hdr = request.headers().get("range").and_then(|v| v.to_str().ok());
 
     if let Some(raw_range) = range_hdr.and_then(|r| r.strip_prefix("bytes=")) {
         let first_spec = raw_range.split(',').next().unwrap_or("").trim();
@@ -2143,11 +2160,13 @@ fn serve_active_media(
         if start >= total_len {
             return http_error(416, b"range not satisfiable");
         }
-        let requested_end = end_s
-            .parse::<u64>()
-            .ok()
-            .map_or_else(|| (start + max_chunk - 1).min(total_len - 1), |e| e.min(total_len - 1));
-        let end = requested_end.min(start.saturating_add(max_chunk - 1)).min(total_len - 1);
+        let requested_end = end_s.parse::<u64>().ok().map_or_else(
+            || (start + max_chunk - 1).min(total_len - 1),
+            |e| e.min(total_len - 1),
+        );
+        let end = requested_end
+            .min(start.saturating_add(max_chunk - 1))
+            .min(total_len - 1);
         let len = usize::try_from(end - start + 1).unwrap_or(0);
         let mut buf = vec![0_u8; len];
         if file.seek(SeekFrom::Start(start)).is_err() || file.read_exact(&mut buf).is_err() {
@@ -2169,7 +2188,11 @@ fn serve_active_media(
     if file.read_exact(&mut buf).is_err() {
         return http_error(500, b"failed to read media");
     }
-    let status = if u64::try_from(len).unwrap_or(0) < total_len { 206 } else { 200 };
+    let status = if u64::try_from(len).unwrap_or(0) < total_len {
+        206
+    } else {
+        200
+    };
     let mut builder = tauri::http::Response::builder()
         .status(status)
         .header("content-type", mime)

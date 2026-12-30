@@ -230,15 +230,16 @@ export function App() {
     setPreviewCount(null);
   }, []);
 
-  const openPath = useCallback(async (targetPath: string): Promise<void> => {
+  const openPath = useCallback(async (targetPath: string, reviewId: string | null = null, tab: ActiveTab = "listen"): Promise<void> => {
     const trimmed = targetPath.trim();
     if (trimmed.length === 0) return;
-    setMediaPath(trimmed);
+    if (reviewId === null) setMediaPath(trimmed);
     setLoading(true);
     setErrorMsg(null);
     setPreviewCount(null);
     try {
-      const ws = await commands.openMedia(trimmed);
+      const ws = await commands.openMedia(trimmed, reviewId);
+      setMediaPath(trimmed);
       setWorkspace(ws);
       setFollow(true);
       setViewRange({ startMs: 0, endMs: ws.durationMs ?? 1000 });
@@ -247,13 +248,14 @@ export function App() {
       setPlayback(restored);
       const bms = await commands.getBookmarks();
       setBookmarks(bms);
-      setActiveTab("listen");
+      setActiveTab(tab);
     } catch (err) {
-      setErrorMsg(formatIpcError(err));
+      setErrorMsg(reviewId === null ? formatIpcError(err) :
+        t((err as { code?: string } | null)?.code === "REVIEW_CHANGED" ? "library.changed" : "library.openFailed"));
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [t]);
 
   const runRepeatAction = useCallback(
     async (actionId: string): Promise<void> => {
@@ -939,6 +941,8 @@ export function App() {
 
       {activeTab === "library" && (
         <LibraryPanel
+          loading={loading}
+          onPractice={(item, tab) => { void openPath(item.path, item.id, tab); }}
           onOpenFromPlaylist={(path) => {
             void openPath(path).then(() => {
               setActiveTab("listen");
@@ -1633,7 +1637,7 @@ export function App() {
                   disabled={activeSegment === null}
                   onClick={() => {
                     if (activeSegment !== null) {
-                      void commands.starHardSentence(activeSegment.id, activeSegment.text);
+                      void commands.starHardSentence(activeSegment.id, activeSegment.text, "manual");
                     }
                   }}
                   className="el-btn el-btn-sm el-btn-amber"
@@ -2468,7 +2472,7 @@ export function App() {
               type="button"
               title="收藏难句"
               onClick={() => {
-                void commands.starHardSentence(activeSegment.id, activeSegment.text);
+                void commands.starHardSentence(activeSegment.id, activeSegment.text, "manual");
               }}
               className="rounded-full p-1.5 text-amber-400 hover:bg-zinc-800"
             >

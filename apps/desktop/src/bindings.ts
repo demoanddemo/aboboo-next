@@ -8,7 +8,7 @@ import * as __TAURI_EVENT from "@tauri-apps/api/event";
 export const commands = {
 	appHealth: (options?: InvokeOptions) => __TAURI_INVOKE<HealthStatus>("app_health", undefined, options),
 	pickMediaFile: (options?: InvokeOptions) => __TAURI_INVOKE<string | null>("pick_media_file", undefined, options),
-	openMedia: (path: string, options?: InvokeOptions) => __TAURI_INVOKE<WorkspaceViewDto_Serialize>("open_media", { path }, options),
+	openMedia: (path: string, reviewId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<WorkspaceViewDto_Serialize>("open_media", { path, reviewId }, options),
 	dispatchRepeatAction: (action: string, options?: InvokeOptions) => __TAURI_INVOKE<PlaybackViewDto_Serialize>("dispatch_repeat_action", { action }, options),
 	clickWaveform: (atMs: number | null, button: string, highlighted: boolean, segmentIndex: number | null, options?: InvokeOptions) => __TAURI_INVOKE<PlaybackViewDto_Serialize>("click_waveform", { atMs, button, highlighted, segmentIndex }, options),
 	setPlaybackRate: (rate: number | null, options?: InvokeOptions) => __TAURI_INVOKE<number | null>("set_playback_rate", { rate }, options),
@@ -49,7 +49,7 @@ export const commands = {
 	syncPlaylistDirectory: (dirPath: string, options?: InvokeOptions) => __TAURI_INVOKE<PlaylistItemViewDto[]>("sync_playlist_directory", { dirPath }, options),
 	addVocabEntry: (word: string, lemma: string, level: number, context: string, options?: InvokeOptions) => __TAURI_INVOKE<VocabViewDto[]>("add_vocab_entry", { word, lemma, level, context }, options),
 	getVocabEntries: (options?: InvokeOptions) => __TAURI_INVOKE<VocabViewDto[]>("get_vocab_entries", undefined, options),
-	starHardSentence: (segmentId: string, text: string, options?: InvokeOptions) => __TAURI_INVOKE<HardSentenceViewDto[]>("star_hard_sentence", { segmentId, text }, options),
+	starHardSentence: (segmentId: string, text: string, source: string, options?: InvokeOptions) => __TAURI_INVOKE<HardSentenceViewDto[]>("star_hard_sentence", { segmentId, text, source }, options),
 	getHardSentences: (options?: InvokeOptions) => __TAURI_INVOKE<HardSentenceViewDto[]>("get_hard_sentences", undefined, options),
 	logStudyCheckin: (date: string, activity: string, activeMs: number | null, options?: InvokeOptions) => __TAURI_INVOKE<StudyStatsViewDto>("log_study_checkin", { date, activity, activeMs }, options),
 	getStudyStats: (today: string, options?: InvokeOptions) => __TAURI_INVOKE<StudyStatsViewDto>("get_study_stats", { today }, options),
@@ -453,6 +453,14 @@ export type HardSentenceViewDto = {
 	segmentId: string,
 	/**  Snapshot text. */
 	snapshotText: string,
+	/**  Collection activity. */
+	source: string,
+	/**  Current media location. */
+	path: string,
+	/**  Local date. */
+	day: string,
+	/**  Source sentence missing or edited. */
+	changed: boolean,
 };
 
 /**  Basic runtime health check response. */
