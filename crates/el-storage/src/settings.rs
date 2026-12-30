@@ -34,6 +34,8 @@ pub struct GeneralSettings {
     pub theme: String,
     /// Auto-resume last opened workspace on startup.
     pub auto_resume: bool,
+    /// LIB-050: daily active study target in milliseconds.
+    pub daily_goal_ms: u32,
 }
 
 impl Default for GeneralSettings {
@@ -42,6 +44,7 @@ impl Default for GeneralSettings {
             locale: "zh-CN".to_string(),
             theme: "system".to_string(),
             auto_resume: true,
+            daily_goal_ms: 1_800_000,
         }
     }
 }

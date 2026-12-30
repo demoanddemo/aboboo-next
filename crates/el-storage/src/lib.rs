@@ -100,6 +100,7 @@ mod tests {
         assert_eq!(loaded.general.locale, "en");
         assert_eq!(loaded.general.theme, "system");
         assert!(loaded.general.auto_resume);
+        assert_eq!(loaded.general.daily_goal_ms, 1_800_000);
         assert_eq!(loaded.playback.edge_fade_ms, 8);
         assert!(loaded.playback.boundary_audition);
         assert_eq!(loaded.subtitle.font_size_px, 18);

@@ -6,6 +6,7 @@ pub mod m5;
 mod persistence;
 mod repeat_plans;
 pub mod speaking;
+pub mod study;
 mod subtitle_search;
 
 use el_dsp::{
@@ -201,6 +202,7 @@ pub struct SubtitleLoadReport {
 
 /// Top-level application service coordinating storage, decoding, peaks, subtitles, and repeat.
 pub struct AppService {
+    study_timer: study::Timer,
     data_dir: PathBuf,
     storage: Storage,
     session: Option<ActiveSession>,
@@ -222,6 +224,7 @@ impl AppService {
             storage,
             session: None,
             recorder: None,
+            study_timer: study::Timer::default(),
         })
     }
 
@@ -237,6 +240,7 @@ impl AppService {
             storage,
             session: None,
             recorder: None,
+            study_timer: study::Timer::default(),
         })
     }
 
@@ -3118,14 +3122,13 @@ mod tests {
         assert_eq!(hs.snapshot_text, "Hard sentence here.");
         assert_eq!(m5::list_hard_sentences(svc.storage())?.len(), 1);
 
-        let stats = m5::log_study_and_checkin(
-            svc.storage(),
-            "2026-12-13",
-            Some(&ws_id),
-            "listen",
-            45_000,
-            "{}",
+        // T-506a: historical check-ins without a goal still count.
+        study::credit(svc.storage(), "2026-12-13", Some(&ws_id), "listen", 45_000)?;
+        svc.storage().conn().execute(
+            "INSERT INTO checkin(date,goal_json,done_at) VALUES('2026-12-13','{}',1)",
+            [],
         )?;
+        let stats = m5::get_study_stats(svc.storage(), "2026-12-13")?;
         assert_eq!(stats.total_active_ms, 45_000);
         assert_eq!(stats.checkin_days, 1);
         assert!(stats.checked_in_today);
