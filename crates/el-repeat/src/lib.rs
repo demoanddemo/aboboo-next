@@ -54,6 +54,27 @@ mod tests {
     }
 
     #[test]
+    fn ply_082_video_steps_stay_in_sentence_and_practice_pauses() -> Result<(), ModelError> {
+        let segments = five_segments()?;
+        let ctx = default_ctx(&segments);
+        let state = RepeatState {
+            current_segment: Some(SegmentId::from_u128(2)),
+            pos: Ms(2400),
+            phase: Phase::Playing,
+            ..RepeatState::default()
+        };
+        let (back, cmds) = step(&state, RepeatEvent::Action(Action::VideoBack), &ctx);
+        assert_eq!(cmds, vec![EngineCmd::Seek { to: Ms(2000) }]);
+        let (forward, _) = step(&back, RepeatEvent::Action(Action::VideoForward), &ctx);
+        assert_eq!(forward.pos, Ms(3000));
+        let (paused, _) = step(&forward, RepeatEvent::Action(Action::PreparePractice), &ctx);
+        assert_eq!(paused.phase, Phase::Idle);
+        assert_eq!(paused.pos, Ms(2000));
+        assert_eq!(paused.current_segment, state.current_segment);
+        Ok(())
+    }
+
+    #[test]
     fn at_ply_001_marked_key1_goes_to_prev_and_resets_counter() -> Result<(), ModelError> {
         let segs = five_segments()?;
         let ctx = default_ctx(&segs);

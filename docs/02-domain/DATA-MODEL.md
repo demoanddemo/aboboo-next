@@ -161,3 +161,6 @@ course.ecw
 - general.dailyGoalMs 缺失时由 serde 填充 1800000 毫秒。用户输入 1 至 1440 整分钟。
 - study_tick 只接收可空活动类型。新增 study_log 行按日期、工作区和活动使用稳定文本主键，原 ULID 行继续参与汇总。checkin.goal_json 记录首次达成时的 goalMs。
 - get_study_stats 接受可空目标分钟数和打卡请求。累计毫秒数跨 IPC 使用十进制整数字符串，避免长期累计超出 u32。日期由 Rust 通过 SQLite 的本地时间计算。
+
+### T-209a 实现备注
+播放快照的 effectiveRate 为当前遍实际速度，rate 保留工具栏值。dispatch_repeat_action 增加 seek.back、seek.fwd 与 video.practice，时间边界和暂停动作由 Rust 调度器处理。

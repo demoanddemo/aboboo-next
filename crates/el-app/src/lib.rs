@@ -123,6 +123,8 @@ pub struct WorkspaceSnapshot {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PlaybackSnapshot {
+    /// PLY-080: resolved speed for the current pass.
+    pub effective_rate: f32,
     /// Current playhead position in milliseconds.
     pub pos_ms: i64,
     /// Whether audio is currently playing.
@@ -444,6 +446,9 @@ impl AppService {
     ///
     /// Returns [`AppServiceError::NoActiveSession`] if no media is open.
     pub fn dispatch_action(&mut self, action: Action) -> Result<PlaybackSnapshot, AppServiceError> {
+        if action == Action::PreparePractice {
+            self.clear_region()?;
+        }
         if matches!(action, Action::SegmentPrev | Action::SegmentNext) {
             if let Some(session) = self.session.as_mut() {
                 if let Some(prev_loops) = session.saved_loops_before_region.take() {
@@ -1863,6 +1868,10 @@ fn build_playback_snapshot(session: &ActiveSession) -> PlaybackSnapshot {
                     .load(std::sync::atomic::Ordering::Relaxed)
             });
     PlaybackSnapshot {
+        effective_rate: match session.repeat_state.active_pass().map(|pass| &pass.rate) {
+            Some(el_repeat::PassValue::Fixed(rate)) => *rate,
+            _ => session.toolbar_rate,
+        },
         pos_ms: session.repeat_state.pos.0,
         is_playing,
         phase: session.repeat_state.phase,
@@ -3346,6 +3355,7 @@ mod tests {
         let snap = svc.save_repeat_plan(&plan)?;
         plan.id.clone_from(&snap.plan_id);
         assert_eq!(snap.text_view, TextView::TranslationOnly);
+        assert_eq!(snap.effective_rate.to_bits(), 0.75_f32.to_bits());
         plan.name = "Renamed".into();
         assert_eq!(svc.save_repeat_plan(&plan)?.plan_id, plan.id);
         svc.set_loops(Loops::Count(5))?;

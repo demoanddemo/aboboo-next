@@ -1,18 +1,16 @@
-import { Eye, EyeOff, Maximize, Minimize, Subtitles, Video } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
-import type { PlaybackViewDto, SegmentViewDto } from "../../bindings.js";
-
-const VIDEO_EXT_RE = /\.(mp4|webm|mov|mkv|avi|m4v)$/i;
+import { Maximize, Minimize, Pause, Play, RotateCcw, SkipBack, SkipForward, Star } from "lucide-react";
+import { useEffect, useRef, useState, type RefObject } from "react";
+import { useTranslation } from "react-i18next";
+import { commands, type PlaybackViewDto, type SegmentViewDto } from "../../bindings.js";
 
 export function isVideoMedia(pathOrTitle: string): boolean {
-  return VIDEO_EXT_RE.test(pathOrTitle.trim());
+  return /\.(mp4|webm|mov|mkv|avi|m4v)$/i.test(pathOrTitle.trim());
 }
 
 function elMediaUrl(quickHash: string): string {
-  const isWindows =
-    typeof navigator !== "undefined" && /Windows/i.test(navigator.userAgent);
   const path = `media/${encodeURIComponent(quickHash)}`;
-  return isWindows ? `http://el.localhost/${path}` : `el://${path}`;
+  return typeof navigator !== "undefined" && /Windows/i.test(navigator.userAgent)
+    ? `http://el.localhost/${path}` : `el://${path}`;
 }
 
 interface VideoStageProps {
@@ -22,242 +20,166 @@ interface VideoStageProps {
   activeSegment: SegmentViewDto | null;
   onLookupWord: (word: string) => void;
   onTogglePlay: () => void;
+  playhead?: RefObject<number>;
+  blind?: boolean;
+  revealed?: boolean;
+  original?: boolean;
+  translation?: boolean;
+  onCaption?: (which: "original" | "translation" | "blind" | "reveal") => void;
+  onAction?: (action: string) => void;
+  onPractice?: (tab: "dictation" | "speaking") => void;
+  onRate?: (rate: number) => void;
 }
 
 export function VideoStage({
-  quickHash,
-  title,
-  playback,
-  activeSegment,
-  onLookupWord,
-  onTogglePlay,
+  quickHash, title, playback, activeSegment: seg, onLookupWord, onTogglePlay,
+  playhead, blind = false, revealed = false, original = true, translation = true,
+  onCaption, onAction, onPractice, onRate,
 }: VideoStageProps) {
-  const containerRef = useRef<HTMLDivElement | null>(null);
-  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const { t } = useTranslation();
+  const container = useRef<HTMLElement>(null);
+  const video = useRef<HTMLVideoElement>(null);
   const [collapsed, setCollapsed] = useState(false);
-  const [showOrig, setShowOrig] = useState(true);
-  const [showTrans, setShowTrans] = useState(true);
-  const [fontScale, setFontScale] = useState<"sm" | "md" | "lg">("md");
-  const [isFullscreen, setIsFullscreen] = useState(false);
-  const [videoError, setVideoError] = useState<string | null>(null);
-
+  const [size, setSize] = useState(1);
+  const [full, setFull] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const [saved, setSaved] = useState<string | null>(null);
+  const [error, setError] = useState("");
   const src = elMediaUrl(quickHash);
-  const posMs = playback?.posMs ?? 0;
-  const isPlaying = playback?.isPlaying ?? false;
-  const rate = playback?.rate ?? 1;
+  const pos = playback?.posMs ?? 0;
+  const playing = playback?.isPlaying ?? false;
+  const toolbarRate = playback?.rate ?? 1;
+  const rate = playback?.effectiveRate ?? toolbarRate;
   const textView = playback?.textView ?? "default";
+  const masked = blind || textView === "hideText";
+  const hidden = masked && !revealed;
+  const showText = original && !hidden && textView !== "translationOnly" && seg?.text.trim();
+  const showTranslation = translation && !hidden && seg?.translation.trim();
 
+  // PLY-080: React skips same-sentence snapshots. Read the audio clock directly.
   useEffect(() => {
-    setVideoError(null);
-  }, [quickHash]);
-
-  useEffect(() => {
-    const onFs = (): void => {
-      setIsFullscreen(document.fullscreenElement === containerRef.current);
+    const v = video.current;
+    if (!v || collapsed) return;
+    const align = () => {
+      if (v.readyState < 1 || v.seeking) return;
+      const target = Math.max(0, playhead?.current ?? pos);
+      if (Math.abs(v.currentTime * 1000 - target) > 80) v.currentTime = target / 1000;
     };
-    document.addEventListener("fullscreenchange", onFs);
+    const start = () => {
+      v.playbackRate = rate;
+      align();
+      if (playing) void v.play().catch(() => { /* play may be interrupted by pause */ });
+      else v.pause();
+    };
+    v.addEventListener("loadedmetadata", start);
+    start();
+    const timer = window.setInterval(align, 50);
     return () => {
-      document.removeEventListener("fullscreenchange", onFs);
+      window.clearInterval(timer);
+      v.removeEventListener("loadedmetadata", start);
+    };
+  }, [src, collapsed, playing, rate, pos, playhead]);
+
+  useEffect(() => {
+    const sync = () => { setFull(document.fullscreenElement === container.current); };
+    const exit = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || document.fullscreenElement !== container.current) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      void document.exitFullscreen().catch(() => undefined);
+    };
+    document.addEventListener("fullscreenchange", sync);
+    window.addEventListener("keydown", exit, true);
+    return () => {
+      document.removeEventListener("fullscreenchange", sync);
+      window.removeEventListener("keydown", exit, true);
     };
   }, []);
 
-  // Slave-sync <video> to el-engine's authoritative playhead, play state, and speed
-  useEffect(() => {
-    const v = videoRef.current;
-    if (v === null || collapsed) return;
-    if (Number.isFinite(rate) && rate > 0 && Math.abs(v.playbackRate - rate) > 0.01) {
-      v.playbackRate = Math.max(0.25, Math.min(4, rate));
-    }
-    const targetSec = Math.max(0, posMs / 1000);
-    if (Number.isFinite(v.currentTime) && Math.abs(v.currentTime - targetSec) > 0.14) {
-      try {
-        v.currentTime = targetSec;
-      } catch {
-        // ignore before metadata loads
-      }
-    }
-    if (isPlaying && v.paused) {
-      void v.play().catch(() => {
-        // ignore autoplay rejections before user gesture
-      });
-    } else if (!isPlaying && !v.paused) {
-      v.pause();
-    }
-  }, [posMs, isPlaying, rate, collapsed]);
-
-  const toggleFullscreen = (): void => {
-    const el = containerRef.current;
-    if (el === null) return;
-    if (document.fullscreenElement === el) {
-      void document.exitFullscreen().catch(() => {});
-    } else {
-      void el.requestFullscreen().catch(() => {});
-    }
+  const leave = async () => {
+    if (document.fullscreenElement === container.current) await document.exitFullscreen();
   };
+  const fullscreen = async () => {
+    try {
+      setError("");
+      if (full) await leave();
+      else await container.current?.requestFullscreen();
+    } catch { setError(t("video.fullError")); }
+  };
+  const button = "el-btn el-btn-sm";
+  const caption = (which: "original" | "translation" | "blind", enabled: boolean) =>
+    <button type="button" className="el-group-btn" aria-pressed={enabled} data-active={enabled}
+      disabled={which === "blind" && !["default", "hideText"].includes(textView)}
+      onClick={() => onCaption?.(which)}>{t(`video.${which}`)}</button>;
+  const move = (id: string, label: string, icon: React.ReactNode) =>
+    <button type="button" className={button} title={label} aria-label={label}
+      onClick={() => onAction?.(id)}>{icon}</button>;
 
-  const hideSubtitlesForPass = textView === "hideText";
-  const showOrigNow =
-    showOrig &&
-    !hideSubtitlesForPass &&
-    textView !== "translationOnly" &&
-    (activeSegment?.text.trim().length ?? 0) > 0;
-  const showTransNow =
-    showTrans &&
-    !hideSubtitlesForPass &&
-    (activeSegment?.translation.trim().length ?? 0) > 0;
-
-  const origSizeCls =
-    fontScale === "lg" ? "text-xl" : fontScale === "sm" ? "text-sm" : "text-base";
-  const transSizeCls =
-    fontScale === "lg" ? "text-base" : fontScale === "sm" ? "text-xs" : "text-sm";
-
-  return (
-    <section
-      ref={containerRef}
-      className="flex flex-col overflow-hidden rounded-lg border border-zinc-800 bg-black"
-    >
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-800 bg-zinc-950/90 px-3 py-1.5 text-xs text-zinc-300">
-        <div className="flex items-center gap-2">
-          <Video className="h-3.5 w-3.5 text-sky-400" strokeWidth={1.85} />
-          <span className="max-w-xs truncate font-medium text-zinc-200">{title}</span>
-          <span className="rounded bg-zinc-800 px-1.5 py-0.5 text-[10px] text-zinc-400">
-            音画从属同步 · {rate.toFixed(2)}x
-          </span>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-1.5">
-          <button
-            type="button"
-            onClick={() => {
-              setShowOrig((v) => !v);
-            }}
-            className={`rounded px-2 py-0.5 text-[11px] ${
-              showOrig ? "bg-sky-600 text-white" : "bg-zinc-800 text-zinc-400 hover:text-zinc-200"
-            }`}
-          >
-            <Subtitles className="mr-1 inline h-3 w-3" />
-            原文
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setShowTrans((v) => !v);
-            }}
-            className={`rounded px-2 py-0.5 text-[11px] ${
-              showTrans ? "bg-emerald-600 text-white" : "bg-zinc-800 text-zinc-400 hover:text-zinc-200"
-            }`}
-          >
-            译文
-          </button>
-          <div className="flex items-center rounded border border-zinc-800 bg-zinc-900 p-0.5 text-[10px]">
-            {(["sm", "md", "lg"] as const).map((sz) => (
-              <button
-                key={sz}
-                type="button"
-                onClick={() => {
-                  setFontScale(sz);
-                }}
-                className={`rounded px-1.5 py-0.5 ${
-                  fontScale === sz ? "bg-zinc-700 text-white" : "text-zinc-400"
-                }`}
-              >
-                {sz === "sm" ? "小" : sz === "md" ? "中" : "大"}
-              </button>
-            ))}
-          </div>
-          <button
-            type="button"
-            onClick={toggleFullscreen}
-            title="全屏视频精听"
-            className="rounded bg-zinc-800 px-2 py-0.5 text-[11px] text-zinc-300 hover:bg-zinc-700"
-          >
-            {isFullscreen ? (
-              <Minimize className="inline h-3 w-3" />
-            ) : (
-              <Maximize className="inline h-3 w-3" />
-            )}
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setCollapsed((v) => !v);
-            }}
-            className="rounded bg-zinc-800 px-2 py-0.5 text-[11px] text-zinc-300 hover:bg-zinc-700"
-          >
-            {collapsed ? (
-              <>
-                <Eye className="mr-1 inline h-3 w-3" />
-                展开视频
-              </>
-            ) : (
-              <>
-                <EyeOff className="mr-1 inline h-3 w-3" />
-                收起
-              </>
-            )}
-          </button>
-        </div>
+  return <section ref={container} className={`flex flex-col overflow-hidden rounded-lg border border-zinc-800 bg-zinc-950 ${full ? "h-screen w-screen" : ""}`}>
+    <div className="flex flex-wrap items-center gap-2 px-3 py-2 text-xs text-zinc-300">
+      <strong className="mr-auto max-w-52 truncate" title={title}>{title}</strong>
+      <div className="el-group">
+        {caption("original", original)}
+        {caption("translation", translation)}
+        {caption("blind", masked)}
       </div>
-
-      {!collapsed && (
-        <div className="relative flex items-center justify-center bg-black">
-          <video
-            ref={videoRef}
-            src={src}
-            muted
-            playsInline
-            preload="metadata"
-            onClick={onTogglePlay}
-            onError={() => {
-              setVideoError("当前浏览器内核无法直接解码该视频容器（音频引擎仍可正常精听）。");
-            }}
-            className={`w-full cursor-pointer object-contain ${
-              isFullscreen ? "h-[calc(100vh-36px)]" : "max-h-[340px]"
-            }`}
-          />
-
-          {videoError !== null && (
-            <div className="absolute inset-0 flex items-center justify-center bg-zinc-950/85 p-4 text-center text-xs text-amber-300">
-              {videoError}
-            </div>
-          )}
-
-          {(showOrigNow || showTransNow) && activeSegment !== null && (
-            <div className="pointer-events-none absolute inset-x-4 bottom-4 flex flex-col items-center gap-1 text-center">
-              <div className="pointer-events-auto max-w-3xl rounded-md bg-black/75 px-3.5 py-2 backdrop-blur-xs">
-                {showOrigNow && (
-                  <p className={`${origSizeCls} font-medium leading-snug text-white`}>
-                    {activeSegment.text.split(/(\s+)/).map((tok, i) => {
-                      const clean = tok.replace(/^[^a-zA-Z0-9']+|[^a-zA-Z0-9']+$/g, "");
-                      if (clean.length === 0) {
-                        return <span key={i}>{tok}</span>;
-                      }
-                      return (
-                        <span
-                          key={i}
-                          onClick={(ev) => {
-                            ev.stopPropagation();
-                            onLookupWord(clean);
-                          }}
-                          title="点击查词"
-                          className="cursor-pointer rounded px-0.5 hover:bg-sky-500/40"
-                        >
-                          {tok}
-                        </span>
-                      );
-                    })}
-                  </p>
-                )}
-                {showTransNow && (
-                  <p className={`${transSizeCls} mt-0.5 text-amber-200/95`}>
-                    {activeSegment.translation}
-                  </p>
-                )}
-              </div>
-            </div>
-          )}
-        </div>
-      )}
-    </section>
-  );
+      <select className="rounded bg-zinc-800 px-2 py-1" aria-label={t("video.size")} value={size}
+        onChange={e => { setSize(Number(e.target.value)); }}>
+        {["small", "medium", "large"].map((key, i) => <option key={key} value={i}>{t(`video.${key}`)}</option>)}
+      </select>
+      {!collapsed && <button type="button" className={button} aria-label={t("video.full")} title={t("video.full")}
+        onClick={() => { void fullscreen(); }}>{full ? <Minimize size={15} /> : <Maximize size={15} />}</button>}
+      {!full && <button type="button" className={button} onClick={() => { setCollapsed(!collapsed); }}>
+        {t(collapsed ? "video.expand" : "video.collapse")}</button>}
+    </div>
+    {!collapsed && <>
+      <div className={`relative flex min-h-0 items-center justify-center bg-black ${full ? "flex-1" : ""}`}>
+        <video ref={video} src={src} muted playsInline preload="metadata"
+          onClick={onTogglePlay}
+          onMouseDown={e => { if (e.button === 1) { e.preventDefault(); void fullscreen(); } }}
+          onError={() => { setFailed(true); }} onLoadedMetadata={() => { setFailed(false); }}
+          className={`w-full cursor-pointer object-contain ${full ? "absolute inset-0 h-full" : "max-h-[360px]"}`} />
+        {failed && <p className="absolute top-2 bg-black/80 p-2 text-xs text-amber-300">{t("video.error")}</p>}
+        {seg && <div className="pointer-events-none absolute inset-x-4 bottom-3 text-center">
+          {hidden && <button type="button" className="pointer-events-auto rounded-full bg-black/80 px-4 py-2 text-sm text-white"
+            onClick={() => onCaption?.("reveal")}>{t("video.reveal")}</button>}
+          {(showText || showTranslation) && <div className="pointer-events-auto inline-block max-h-44 overflow-y-auto max-w-4xl rounded-md bg-black/80 px-4 py-2"
+            style={{ fontSize: [15, 19, 25][size] }}>
+            {showText && <p className="text-white">{seg.text.split(/(\s+)/).map((part, i) => {
+              const word = part.replaceAll(/^[^\p{L}\p{N}']+|[^\p{L}\p{N}']+$/gu, "");
+              return word ? <button key={i} type="button" className="rounded hover:bg-sky-600/60"
+                title={t("video.lookup")} onClick={() => { void leave().then(() => { onLookupWord(word); }).catch(() => { setError(t("video.fullError")); }); }}>{part}</button> : part;
+            })}</p>}
+            {showTranslation && <p className="text-[0.85em] text-amber-200">{seg.translation}</p>}
+          </div>}
+        </div>}
+      </div>
+      <div className="flex flex-wrap items-center justify-center gap-2 px-3 py-2 text-xs">
+        {move("segment.prev", t("video.prev"), <SkipBack size={15} />)}
+        {move("seek.back", t("video.back"), "−1s")}
+        <button type="button" className="el-btn el-btn-accent-soft" aria-label={t(playing ? "video.pause" : "video.play")}
+          onClick={onTogglePlay}>{playing ? <Pause size={16} /> : <Play size={16} />}</button>
+        {move("seek.fwd", t("video.forward"), "+1s")}
+        {move("segment.next", t("video.next"), <SkipForward size={15} />)}
+        {move("seek.regionStart", t("video.replay"), <><RotateCcw size={14} />{t("video.replay")}</>)}
+        {rate !== toolbarRate && <span className="text-sky-300">{t("video.passRate", { rate: rate.toFixed(2) })}</span>}
+        <select aria-label={t("video.rate")} value={toolbarRate} className="rounded bg-zinc-800 px-2 py-1"
+          onChange={e => onRate?.(Number(e.target.value))}>
+          {[...new Set([0.5, 0.75, 1, 1.25, 1.5, toolbarRate])].sort((a,b) => a-b).map(r =>
+            <option value={r} key={r}>{r.toFixed(2)}×</option>)}
+        </select>
+        {(["dictation", "speaking"] as const).map(tab =>
+          <button key={tab} type="button" disabled={!seg} className={button}
+            onClick={() => { void leave().then(() => onPractice?.(tab)).catch(() => { setError(t("video.fullError")); }); }}>{t(`video.${tab}`)}</button>)}
+        <button type="button" disabled={!seg || saved === seg.id} className={button} onClick={() => {
+          if (seg) {
+            setError("");
+            void commands.starHardSentence(seg.id, seg.text, "manual").then(() => { setSaved(seg.id); })
+              .catch(() => { setError(t("library.saveFailed")); });
+          }
+        }}><Star size={14} />{t(seg && saved === seg.id ? "library.saved" : "library.save")}</button>
+      </div>
+      {error && <p role="alert" className="px-3 pb-2 text-xs text-amber-300">{error}</p>}
+    </>}
+  </section>;
 }

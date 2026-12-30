@@ -28,6 +28,7 @@ const PLAYBACK: PlaybackViewDto = {
   loopCount: null,
   waitMs: 0,
   textView: "default",
+  effectiveRate: 0.75,
   rate: 1,
   volume: 1,
 };
@@ -67,6 +68,17 @@ describe("DictationPanel & VideoStage", () => {
       />,
     );
     expect(visibleHtml).toContain("Hello");
+    expect(visibleHtml).toContain("本遍固定 0.75×");
+    expect(visibleHtml).toContain("跟读本句");
+    const blind = renderToStaticMarkup(<VideoStage quickHash="abc" title="lesson.mp4"
+      playback={PLAYBACK} activeSegment={SEG} blind onLookupWord={() => undefined} onTogglePlay={() => undefined} />);
+    expect(blind).not.toContain("Hello");
+    expect(blind).not.toContain("来自 EchoLoop 的问候。");
+    const translation = renderToStaticMarkup(<VideoStage quickHash="abc" title="lesson.mp4"
+      playback={{ ...PLAYBACK, textView: "translationOnly" }} activeSegment={SEG}
+      onLookupWord={() => undefined} onTogglePlay={() => undefined} />);
+    expect(translation).not.toContain("Hello");
+    expect(translation).toContain("来自 EchoLoop 的问候。");
     expect(visibleHtml).toContain("来自 EchoLoop 的问候。");
 
     const hiddenHtml = renderToStaticMarkup(

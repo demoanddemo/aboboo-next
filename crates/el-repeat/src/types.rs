@@ -79,6 +79,12 @@ pub enum Action {
     SeekRegionStart,
     /// Toggle play/pause (`Tab`).
     TransportToggle,
+    /// PLY-082: step backward in video.
+    VideoBack,
+    /// PLY-082: step forward in video.
+    VideoForward,
+    /// ORL §2: hold the current sentence without starting the microphone.
+    PreparePractice,
 }
 
 /// Mouse button for waveform click events.

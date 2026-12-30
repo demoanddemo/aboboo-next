@@ -128,6 +128,8 @@ pub struct RegionDto {
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct PlaybackViewDto {
+    /// PLY-080: actual playback speed including fixed-rate passes.
+    pub effective_rate: f32,
     /// Playhead position in milliseconds.
     pub pos_ms: f64,
     /// Whether audio is currently playing.
@@ -529,6 +531,9 @@ fn dispatch_repeat_action(
         "segment.prev" => Action::SegmentPrev,
         "segment.next" => Action::SegmentNext,
         "seek.regionStart" => Action::SeekRegionStart,
+        "seek.back" => Action::VideoBack,
+        "seek.fwd" => Action::VideoForward,
+        "video.practice" => Action::PreparePractice,
         "transport.toggle" => Action::TransportToggle,
         _ => {
             return Err(AppError {
@@ -1867,6 +1872,7 @@ fn workspace_to_dto(ws: WorkspaceSnapshot) -> WorkspaceViewDto {
 #[allow(clippy::cast_precision_loss)]
 fn playback_to_dto(snap: PlaybackSnapshot) -> PlaybackViewDto {
     PlaybackViewDto {
+        effective_rate: snap.effective_rate,
         pos_ms: snap.pos_ms as f64,
         is_playing: snap.is_playing,
         phase: phase_to_str(snap.phase),

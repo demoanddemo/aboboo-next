@@ -8,7 +8,7 @@ const snapshot: PlaybackViewDto = {
   posMs: 2400, phase: "waitingPause", isPlaying: false, repeatMode: "marked",
   region: null, currentSegmentId: "1", planId: "builtin-listening",
   passIndex: 1, passCount: 3, loopIndex: 2, loopCount: 5,
-  waitMs: 499, textView: "hideText", rate: 1, volume: 1,
+  waitMs: 499, textView: "hideText", effectiveRate: 1, rate: 1, volume: 1,
 };
 
 function render(playback: PlaybackViewDto) {

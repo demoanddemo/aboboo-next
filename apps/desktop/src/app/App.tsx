@@ -141,6 +141,9 @@ export function App() {
   const [waveStyle, setWaveStyle] = useState<WaveformStyle>("envelope");
   const [showSegmentBounds, setShowSegmentBounds] = useState(true);
   const [batchStepMs, setBatchStepMs] = useState(100);
+  const [videoOriginal, setVideoOriginal] = useState(true);
+  const [videoTranslation, setVideoTranslation] = useState(true);
+  const hasVideo = workspace !== null && isVideoMedia(workspace.title);
   const [textRevealMode, setTextRevealMode] = useState<"all" | "activeOnly" | "blind">("all");
   const [revealedSegId, setRevealedSegId] = useState<string | null>(null);
 
@@ -352,6 +355,14 @@ export function App() {
       if (hit === null) return;
       e.preventDefault();
 
+      if (hasVideo && activeTab === "listen" && !showSlideMode && !showShortcuts) {
+        if (hit.id === "text.toggleOriginal") { if (!e.repeat) setVideoOriginal(v => !v); return; }
+        if (hit.id === "text.toggleTranslation") { if (!e.repeat) setVideoTranslation(v => !v); return; }
+        if (hit.id === "seek.back" || hit.id === "seek.fwd") {
+          void runRepeatAction(hit.id);
+          return;
+        }
+      }
       if (hit.scope === "segmentEdit") {
         if (e.repeat && !hit.id.startsWith("segment.nudge")) return;
         if (hit.id === "subtitle.find") setSearchMode("find");
@@ -400,10 +411,10 @@ export function App() {
     return () => {
       window.removeEventListener("keydown", onKeyDown);
     };
-  }, [activeTab, workspace, activeSegment, edit, editMarker, bindings, isMac, playback, runRepeatAction, showSlideMode, showShortcuts, showWaveSettings]);
+  }, [hasVideo, activeTab, workspace, activeSegment, edit, editMarker, bindings, isMac, playback, runRepeatAction, showSlideMode, showShortcuts, showWaveSettings]);
 
   useEffect(() => {
-    if (workspace === null) return;
+    if (workspace === null || loading) return;
     let inFlight = false;
     let cancelled = false;
     const timer = window.setInterval(() => {
@@ -421,6 +432,8 @@ export function App() {
           setPlayback((prev) => {
             if (
               prev !== null &&
+              prev.rate === snap.rate &&
+              prev.effectiveRate === snap.effectiveRate &&
               prev.isPlaying === snap.isPlaying &&
               prev.phase === snap.phase &&
               prev.currentSegmentId === snap.currentSegmentId &&
@@ -447,7 +460,7 @@ export function App() {
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [workspace, follow]);
+  }, [workspace, follow, loading]);
 
   const subtitleView = playback?.textView ?? "default";
   const blindPass = subtitleView === "hideText" || (subtitleView === "default" && textRevealMode === "blind");
@@ -990,8 +1003,40 @@ export function App() {
           </section>
         ) : (
           <>
-            {(isVideoMedia(mediaPath) || isVideoMedia(workspace.title)) && (
+            {hasVideo && (
               <VideoStage
+                key={workspace.quickHash}
+                playhead={playheadMsRef}
+                blind={blindPass}
+                revealed={revealedSegId === activeSegmentId}
+                original={videoOriginal}
+                translation={videoTranslation}
+                onCaption={which => {
+                  if (which === "original") setVideoOriginal(v => !v);
+                  if (which === "translation") setVideoTranslation(v => !v);
+                  if (which === "reveal") {
+                    if (!videoOriginal && !videoTranslation) setVideoOriginal(true);
+                    setRevealedSegId(activeSegmentId);
+                  }
+                  if (which === "blind") {
+                    if (subtitleView === "hideText") setRevealedSegId(revealedSegId === null ? activeSegmentId : null);
+                    else {
+                      setTextRevealMode(blindPass ? "all" : "blind");
+                      setRevealedSegId(null);
+                    }
+                  }
+                }}
+                onAction={action => { void runRepeatAction(action); }}
+                onRate={rate => {
+                  void commands.setPlaybackRate(rate).then(() => commands.pollPlayback())
+                    .then(snap => { if (snap) applyPlayback(snap); }).catch(reportEditError);
+                }}
+                onPractice={tab => {
+                  void commands.dispatchRepeatAction("video.practice").then(snap => {
+                    applyPlayback(snap);
+                    setActiveTab(tab);
+                  }).catch(reportEditError);
+                }}
                 quickHash={workspace.quickHash}
                 title={workspace.title}
                 playback={playback}

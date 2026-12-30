@@ -420,6 +420,39 @@ fn handle_action(
         anchor_at_position(state, ctx);
     }
     match action {
+        Action::VideoBack | Action::VideoForward => {
+            // PLY-008/082, TODO(Q-016): keep the current play range valid.
+            let (start, end) =
+                active_bounds(state, ctx).unwrap_or((Ms(0), ctx.segments.media_duration()));
+            let delta = if action == Action::VideoBack {
+                -1000
+            } else {
+                1000
+            };
+            state.pos = Ms(state
+                .pos
+                .0
+                .saturating_add(delta)
+                .clamp(start.0, (end.0 - 1).max(start.0)));
+            if state.mode != RepeatMode::Marked {
+                anchor_at_position(state, ctx);
+            }
+            cmds.push(EngineCmd::Seek { to: state.pos });
+        }
+        Action::PreparePractice => {
+            state.phase = Phase::Idle;
+            reset_counters(state);
+            cmds.push(EngineCmd::Pause);
+            if let Some(seg) = ctx
+                .segments
+                .as_slice()
+                .iter()
+                .find(|s| Some(s.id) == state.current_segment)
+            {
+                state.pos = seg.start;
+                cmds.push(EngineCmd::Seek { to: seg.start });
+            }
+        }
         Action::TransportToggle => match state.phase {
             Phase::Playing => {
                 state.phase = Phase::PausedPlaying;

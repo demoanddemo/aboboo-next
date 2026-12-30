@@ -486,6 +486,8 @@ export type PlaybackViewDto = PlaybackViewDto_Serialize | PlaybackViewDto_Deseri
 
 /**  Live playback state DTO. */
 export type PlaybackViewDto_Deserialize = {
+	/**  PLY-080: actual playback speed including fixed-rate passes. */
+	effectiveRate: number | null,
 	/**  Playhead position in milliseconds. */
 	posMs: number | null,
 	/**  Whether audio is currently playing. */
@@ -520,6 +522,8 @@ export type PlaybackViewDto_Deserialize = {
 
 /**  Live playback state DTO. */
 export type PlaybackViewDto_Serialize = {
+	/**  PLY-080: actual playback speed including fixed-rate passes. */
+	effectiveRate: number | null,
 	/**  Playhead position in milliseconds. */
 	posMs: number | null,
 	/**  Whether audio is currently playing. */
