@@ -454,7 +454,11 @@ pub fn save_and_score_recording(
         seg_end.0,
         &aligned_words,
     );
-    let detail_json = serde_json::to_string(&word_scores).unwrap_or_else(|_| "[]".to_string());
+    let detail_json = crate::focus::speaking_detail(
+        &segment.text,
+        &word_scores,
+        seg_start == segment.start && seg_end == segment.end,
+    );
 
     #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
     let rec_duration_ms =

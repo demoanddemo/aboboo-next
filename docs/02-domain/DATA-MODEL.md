@@ -164,3 +164,7 @@ course.ecw
 
 ### T-209a 实现备注
 播放快照的 effectiveRate 为当前遍实际速度，rate 保留工具栏值。dispatch_repeat_action 增加 seek.back、seek.fwd 与 video.practice，时间边界和暂停动作由 Rust 调度器处理。
+
+### T-505b 实现备注
+- 新单句听写的 dictation_item.result_json 增加 focus。新整句跟读的 speaking_score.detail_json 包含 wordScores 和 focus，旧数组与局部录音保留原格式。缺少 focus 时不作为强化来源。
+- focus 保存提交标识 id、文本快照 text、参考错词或低分词 words，以及是否有多写词 extra。focus_review 返回可回练的最新未纠正条目，open_media 的 reviewId 兼容原有收藏标识及带 focus- 前缀的提交标识。

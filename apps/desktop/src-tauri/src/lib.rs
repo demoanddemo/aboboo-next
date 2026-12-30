@@ -1297,6 +1297,33 @@ fn star_hard_sentence(
     review_list(&svc)
 }
 
+#[derive(Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+struct FocusViewDto {
+    id: String,
+    path: String,
+    source: String,
+    snapshot_text: String,
+    words: Vec<String>,
+    extra: bool,
+}
+
+#[tauri::command]
+async fn focus_review(state: State<'_, ManagedApp>) -> Result<Vec<FocusViewDto>, AppError> {
+    let svc = lock_app(&state)?;
+    Ok(el_app::focus::list(svc.storage())?
+        .into_iter()
+        .map(|row| FocusViewDto {
+            id: row.item.id,
+            path: row.item.path,
+            source: row.item.source,
+            snapshot_text: row.item.snapshot_text,
+            words: row.words,
+            extra: row.extra,
+        })
+        .collect())
+}
+
 #[tauri::command]
 fn get_hard_sentences(state: State<'_, ManagedApp>) -> Result<Vec<HardSentenceViewDto>, AppError> {
     let svc = lock_app(&state)?;
@@ -1963,6 +1990,7 @@ fn build_specta() -> Builder<tauri::Wry> {
         get_vocab_entries,
         star_hard_sentence,
         get_hard_sentences,
+        focus_review,
         study_tick,
         get_study_stats,
         start_recording,

@@ -138,6 +138,13 @@ pub fn save_item(
     session_id: &str,
     item: &DictationItemRecord,
 ) -> Result<(), AppServiceError> {
+    let result = crate::focus::dictation_result(
+        storage,
+        session_id,
+        &item.segment_id,
+        &item.input,
+        &item.result_json,
+    )?;
     storage.conn().execute(
         "INSERT INTO dictation_item (session_id, segment_id, input, result_json, hints_json, attempts, elapsed_ms)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
@@ -151,7 +158,7 @@ pub fn save_item(
             session_id,
             item.segment_id,
             item.input,
-            item.result_json,
+            result,
             item.hints_json,
             i64::from(item.attempts),
             item.elapsed_ms,

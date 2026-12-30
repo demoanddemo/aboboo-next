@@ -1,6 +1,7 @@
 //! Application service layer orchestrating `EchoLoop` use cases.
 
 pub mod dictation;
+pub mod focus;
 pub mod m3;
 pub mod m5;
 mod persistence;
@@ -274,10 +275,17 @@ impl AppService {
         id: &str,
         headless: bool,
     ) -> Result<WorkspaceSnapshot, AppServiceError> {
-        let target = m5::review_items(&self.storage, Some(id))?
-            .pop()
-            .filter(|item| !item.changed)
-            .ok_or(AppServiceError::ReviewChanged)?;
+        let target = if id.starts_with("focus-") {
+            focus::list(&self.storage)?
+                .into_iter()
+                .map(|row| row.item)
+                .find(|item| item.id == id)
+        } else {
+            m5::review_items(&self.storage, Some(id))?
+                .pop()
+                .filter(|item| !item.changed)
+        }
+        .ok_or(AppServiceError::ReviewChanged)?;
         self.open_target(Path::new(&target.path), headless, Some(&target))
     }
 

@@ -51,6 +51,7 @@ export const commands = {
 	getVocabEntries: (options?: InvokeOptions) => __TAURI_INVOKE<VocabViewDto[]>("get_vocab_entries", undefined, options),
 	starHardSentence: (segmentId: string, text: string, source: string, options?: InvokeOptions) => __TAURI_INVOKE<HardSentenceViewDto[]>("star_hard_sentence", { segmentId, text, source }, options),
 	getHardSentences: (options?: InvokeOptions) => __TAURI_INVOKE<HardSentenceViewDto[]>("get_hard_sentences", undefined, options),
+	focusReview: (options?: InvokeOptions) => __TAURI_INVOKE<FocusViewDto[]>("focus_review", undefined, options),
 	studyTick: (activity: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("study_tick", { activity }, options),
 	getStudyStats: (minutes: number | null, check: boolean, options?: InvokeOptions) => __TAURI_INVOKE<StudyStatsViewDto>("get_study_stats", { minutes, check }, options),
 	startRecording: (options?: InvokeOptions) => __TAURI_INVOKE<null>("start_recording", undefined, options),
@@ -443,6 +444,15 @@ export type ExportSummaryDto_Serialize = {
 	outWav: string,
 	/**  Optional synced `.lrc` file path. */
 	outLrc: string | null,
+};
+
+export type FocusViewDto = {
+	id: string,
+	path: string,
+	source: string,
+	snapshotText: string,
+	words: string[],
+	extra: boolean,
 };
 
 /**  Hard sentence DTO. */
