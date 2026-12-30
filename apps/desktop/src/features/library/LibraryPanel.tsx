@@ -1,3 +1,4 @@
+import { StudyCard } from "./StudyCard.js";
 import { Download, FolderSync, RefreshCw } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -5,7 +6,6 @@ import {
   commands,
   type HardSentenceViewDto,
   type PlaylistItemViewDto,
-  type StudyStatsViewDto,
   type VocabViewDto,
 } from "../../bindings.js";
 
@@ -27,7 +27,6 @@ export function LibraryPanel({ onOpenFromPlaylist, onPractice, loading }: Librar
   const sourceName = (key: string) => t(`library.source_${key}`);
   const visible = hardSentences.filter(h => (!source || h.source === source)
     && (!file || h.path === file) && (!day || h.day === day));
-  const [stats, setStats] = useState<StudyStatsViewDto | null>(null);
   const [word, setWord] = useState("");
   const [context, setContext] = useState("");
   const [drillIdx, setDrillIdx] = useState(0);
@@ -117,7 +116,6 @@ export function LibraryPanel({ onOpenFromPlaylist, onPractice, loading }: Librar
     });
   };
 
-  const todayStr = new Date().toISOString().slice(0, 10);
 
   const speakWord = (text: string, rate = 0.95): void => {
     if (typeof window === "undefined" || !("speechSynthesis" in window)) return;
@@ -132,8 +130,7 @@ export function LibraryPanel({ onOpenFromPlaylist, onPractice, loading }: Librar
     void commands.getPlaylistEntries().then(setPlaylist);
     void commands.getVocabEntries().then(setVocab);
     void commands.getHardSentences().then(setHardSentences);
-    void commands.getStudyStats(todayStr).then(setStats);
-  }, [todayStr]);
+  }, []);
 
   const handleAddVocab = (): void => {
     const trimmed = word.trim();
@@ -143,10 +140,6 @@ export function LibraryPanel({ onOpenFromPlaylist, onPractice, loading }: Librar
       setWord("");
       setContext("");
     });
-  };
-
-  const handleCheckin = (): void => {
-    void commands.logStudyCheckin(todayStr, "listen", 300_000).then(setStats);
   };
 
   const drillPool = vocab.length > 0 ? vocab.map((v) => v.word) : ["echo", "intonation", "fluency", "dictation", "podcast"];
@@ -217,30 +210,9 @@ export function LibraryPanel({ onOpenFromPlaylist, onPractice, loading }: Librar
         </ul>
       </section>
 
-      <section className="rounded-lg border border-zinc-800 bg-zinc-900/70 p-4">
-        <h2 className="mb-3 text-sm font-semibold text-zinc-200">{t("library.studyStats")}</h2>
-        {stats !== null && (
-          <p className="mb-3 text-xs text-zinc-300">
-            {t("library.totalStudy", {
-              mins: Math.round((stats.totalActiveMs ?? 0) / 60_000),
-              days: stats.checkinDays,
-            })}{" "}
-            ·{" "}
-            <span className={stats.checkedInToday ? "text-emerald-400" : "text-zinc-500"}>
-              {stats.checkedInToday ? t("library.checkedIn") : t("library.notCheckedIn")}
-            </span>
-          </p>
-        )}
-        <button
-          type="button"
-          onClick={handleCheckin}
-          className="rounded-md bg-emerald-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-emerald-500"
-        >
-          {t("library.checkin")}
-        </button>
-      </section>
+      <StudyCard onOpen={onOpenFromPlaylist} />
 
-      <section className="rounded-lg border border-zinc-800 bg-zinc-900/70 p-4">
+      <section data-study="vocab" className="rounded-lg border border-zinc-800 bg-zinc-900/70 p-4">
         <h2 className="mb-3 text-sm font-semibold text-zinc-200">{t("library.vocab")}</h2>
         <div className="mb-3 flex gap-2">
           <input
@@ -381,7 +353,7 @@ export function LibraryPanel({ onOpenFromPlaylist, onPractice, loading }: Librar
       </div>
 
       {/* Word Pronunciation & Spelling Drill (T-507) */}
-      <section className="flex flex-col gap-3 rounded-lg border border-zinc-800 bg-zinc-900/70 p-4">
+      <section data-study="vocab" className="flex flex-col gap-3 rounded-lg border border-zinc-800 bg-zinc-900/70 p-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="text-sm font-semibold text-zinc-200">{t("library.drillTitle")}</h2>
           <div className="flex items-center gap-2 text-xs">

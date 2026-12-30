@@ -1,3 +1,4 @@
+import { useStudyClock } from "../features/library/useStudyClock.js";
 import { SubtitleSearch } from "../features/player/SubtitleSearch.js";
 import { SegmentMenu, useSegmentReview, type CutMenu } from "../features/player/SegmentReview.js";
 import { SubtitleEditor, type Column } from "../features/player/SubtitleEditor.js";
@@ -89,6 +90,7 @@ export function App() {
   const [playback, setPlayback] = useState<PlaybackViewDto | null>(null);
   const [bookmarks, setBookmarks] = useState<BookmarkViewDto[]>([]);
   const [loading, setLoading] = useState(false);
+  useStudyClock(activeTab, workspace !== null, loading);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [viewRange, setViewRange] = useState<{ startMs: number; endMs: number }>({
     startMs: 0,
@@ -944,9 +946,7 @@ export function App() {
           loading={loading}
           onPractice={(item, tab) => { void openPath(item.path, item.id, tab); }}
           onOpenFromPlaylist={(path) => {
-            void openPath(path).then(() => {
-              setActiveTab("listen");
-            });
+            void openPath(path);
           }}
         />
       )}

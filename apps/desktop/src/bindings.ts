@@ -51,8 +51,8 @@ export const commands = {
 	getVocabEntries: (options?: InvokeOptions) => __TAURI_INVOKE<VocabViewDto[]>("get_vocab_entries", undefined, options),
 	starHardSentence: (segmentId: string, text: string, source: string, options?: InvokeOptions) => __TAURI_INVOKE<HardSentenceViewDto[]>("star_hard_sentence", { segmentId, text, source }, options),
 	getHardSentences: (options?: InvokeOptions) => __TAURI_INVOKE<HardSentenceViewDto[]>("get_hard_sentences", undefined, options),
-	logStudyCheckin: (date: string, activity: string, activeMs: number | null, options?: InvokeOptions) => __TAURI_INVOKE<StudyStatsViewDto>("log_study_checkin", { date, activity, activeMs }, options),
-	getStudyStats: (today: string, options?: InvokeOptions) => __TAURI_INVOKE<StudyStatsViewDto>("get_study_stats", { today }, options),
+	studyTick: (activity: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("study_tick", { activity }, options),
+	getStudyStats: (minutes: number | null, check: boolean, options?: InvokeOptions) => __TAURI_INVOKE<StudyStatsViewDto>("get_study_stats", { minutes, check }, options),
 	startRecording: (options?: InvokeOptions) => __TAURI_INVOKE<null>("start_recording", undefined, options),
 	cancelRecording: (options?: InvokeOptions) => __TAURI_INVOKE<null>("cancel_recording", undefined, options),
 	pollRecordingLevel: (options?: InvokeOptions) => __TAURI_INVOKE<number | null>("poll_recording_level", undefined, options),
@@ -649,7 +649,21 @@ export type SpeakingScoreViewDto = {
 /**  Study statistics DTO. */
 export type StudyStatsViewDto = {
 	/**  Total active study time in milliseconds. */
-	totalActiveMs: number | null,
+	totalActiveMs: string,
+	/**  Time this local study day. */
+	todayMs: number,
+	/**  Time since Monday. */
+	weekMs: number,
+	/**  Daily goal. */
+	goalMs: number,
+	/**  Consecutive checked days. */
+	streak: number,
+	/**  Seven study dates ending today. */
+	days: ([string, boolean])[],
+	/**  Today's active time by activity. */
+	activities: ([string, number])[],
+	/**  Last opened media with study history. */
+	recent: string[],
 	/**  Number of checked-in days. */
 	checkinDays: number,
 	/**  Whether today is checked in. */

@@ -194,6 +194,24 @@
     "stats": "总词 {{n}} · 正确 {{c}} · 替换 {{s}} · 缺失 {{d}} · 多余 {{i}}",
     "extras": "多余输入"
   },
+  "study": {
+    "today": "今日学习（分:秒）",
+    "remaining": "还差 {{time}}",
+    "week": "本周 {{time}}",
+    "streak": "连续打卡 {{days}} 天",
+    "done": "已打卡",
+    "missed": "未打卡",
+    "goal": "每日目标（分钟）",
+    "apply": "保存",
+    "error": "学习记录暂时无法更新，请重试。",
+    "rule": "播放或录音时计时，学习操作后最多续计 2 分钟。每天凌晨 4 点换日。",
+    "resume": "继续学习",
+    "listen": "精听",
+    "dictation": "听写",
+    "speaking": "跟读",
+    "sentence": "造句",
+    "vocab": "词汇"
+  },
   "library": {
     "playlist": "播放列表",
     "vocab": "生词本",
@@ -221,7 +239,7 @@
     "wordPlaceholder": "输入单词",
     "contextPlaceholder": "例句或释义备注",
     "addVocab": "加入生词本",
-    "checkin": "今日打卡 (+5 分钟)",
+    "checkin": "今日打卡",
     "totalStudy": "累计学习：{{mins}} 分钟 · 打卡 {{days}} 天",
     "checkedIn": "今日已打卡",
     "notCheckedIn": "今日未打卡",

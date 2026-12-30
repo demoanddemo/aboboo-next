@@ -182,7 +182,7 @@ export function ToolsPanel({ activeSegment, hasWorkspace, onCoursewareOpened }: 
       )}
 
       {/* Sentence Building (T-706) */}
-      <section className="flex flex-col gap-3 rounded-lg border border-zinc-800 bg-zinc-900/70 p-4">
+      <section data-study="sentence" className="flex flex-col gap-3 rounded-lg border border-zinc-800 bg-zinc-900/70 p-4">
         <div className="flex items-center justify-between">
           <h2 className="text-sm font-semibold text-zinc-200">{t("tools.sentenceTitle")}</h2>
           <button

@@ -156,3 +156,8 @@ course.ecw
 
 ### T-505a 实现备注（LIB-070–072）
 `star_hard_sentence` 接受 manual、dictation、speaking 来源。难句列表增加 source、path、day（本地收藏日期）、changed。调用 `open_media` 时传入可空的 reviewId，有值时以数据库中的路径和句段为准，普通打开传 null。未改存储结构。
+
+### T-506a 实现备注（LIB-030、050、051）
+- general.dailyGoalMs 缺失时由 serde 填充 1800000 毫秒。用户输入 1 至 1440 整分钟。
+- study_tick 只接收可空活动类型。新增 study_log 行按日期、工作区和活动使用稳定文本主键，原 ULID 行继续参与汇总。checkin.goal_json 记录首次达成时的 goalMs。
+- get_study_stats 接受可空目标分钟数和打卡请求。累计毫秒数跨 IPC 使用十进制整数字符串，避免长期累计超出 u32。日期由 Rust 通过 SQLite 的本地时间计算。

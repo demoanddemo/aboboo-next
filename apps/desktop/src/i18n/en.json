@@ -194,6 +194,24 @@
     "stats": "Total {{n}} · Correct {{c}} · Sub {{s}} · Missing {{d}} · Extra {{i}}",
     "extras": "Extra"
   },
+  "study": {
+    "today": "Today (min:sec)",
+    "remaining": "{{time}} left",
+    "week": "This week {{time}}",
+    "streak": "Check-in streak · {{days}} days",
+    "done": "Checked in",
+    "missed": "No check-in",
+    "goal": "Daily goal (min)",
+    "apply": "Save",
+    "error": "Could not update study records. Please try again.",
+    "rule": "Playback and recording count, plus up to two minutes after study actions. A new day starts at 4 am local time.",
+    "resume": "Resume",
+    "listen": "Listening",
+    "dictation": "Dictation",
+    "speaking": "Speaking",
+    "sentence": "Sentences",
+    "vocab": "Vocabulary"
+  },
   "library": {
     "playlist": "Playlist",
     "vocab": "Vocabulary",
@@ -221,7 +239,7 @@
     "wordPlaceholder": "Word",
     "contextPlaceholder": "Context or note",
     "addVocab": "Add Word",
-    "checkin": "Check In Today (+5m)",
+    "checkin": "Check in",
     "totalStudy": "Total Study: {{mins}} min · {{days}} check-in days",
     "checkedIn": "Checked in today",
     "notCheckedIn": "Not checked in today",

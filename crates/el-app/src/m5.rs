@@ -262,34 +262,6 @@ pub fn list_hard_sentences(storage: &Storage) -> Result<Vec<HardSentence>, AppSe
     Ok(out)
 }
 
-/// Logs study activity duration and records daily check-in (`T-506`).
-///
-/// # Errors
-///
-/// Returns [`AppServiceError`] if SQLite insert/upsert fails.
-pub fn log_study_and_checkin(
-    storage: &Storage,
-    date: &str,
-    workspace_id: Option<&str>,
-    activity: &str,
-    active_ms: i64,
-    goal_json: &str,
-) -> Result<StudyStats, AppServiceError> {
-    let id = Ulid::new().to_string();
-    let now = now_epoch_secs();
-    storage.conn().execute(
-        "INSERT INTO study_log (id, date, workspace_id, activity, active_ms)
-         VALUES (?1, ?2, ?3, ?4, ?5)",
-        params![id, date, workspace_id, activity, active_ms.max(0)],
-    )?;
-    storage.conn().execute(
-        "INSERT INTO checkin (date, goal_json, done_at) VALUES (?1, ?2, ?3)
-         ON CONFLICT(date) DO UPDATE SET done_at = excluded.done_at",
-        params![date, goal_json, now],
-    )?;
-    get_study_stats(storage, date)
-}
-
 /// Queries aggregate study statistics (`T-506`).
 ///
 /// # Errors

@@ -13,8 +13,7 @@ use el_app::m3::{
     PlaylistKind,
 };
 use el_app::m5::{
-    add_hard_sentence, get_study_stats as m5_get_study_stats, list_vocab as m5_list_vocab,
-    log_study_and_checkin, review_items, upsert_vocab, HardSentenceSource,
+    add_hard_sentence, list_vocab as m5_list_vocab, review_items, upsert_vocab, HardSentenceSource,
 };
 use el_app::{AppService, AppServiceError, PlaybackSnapshot, SegmentDto, WorkspaceSnapshot};
 use el_dictation::{
@@ -338,7 +337,21 @@ pub struct HardSentenceViewDto {
 #[serde(rename_all = "camelCase")]
 pub struct StudyStatsViewDto {
     /// Total active study time in milliseconds.
-    pub total_active_ms: f64,
+    pub total_active_ms: String,
+    /// Time this local study day.
+    pub today_ms: u32,
+    /// Time since Monday.
+    pub week_ms: u32,
+    /// Daily goal.
+    pub goal_ms: u32,
+    /// Consecutive checked days.
+    pub streak: u32,
+    /// Seven study dates ending today.
+    pub days: Vec<(String, bool)>,
+    /// Today's active time by activity.
+    pub activities: Vec<(String, u32)>,
+    /// Last opened media with study history.
+    pub recent: Vec<String>,
     /// Number of checked-in days.
     pub checkin_days: u32,
     /// Whether today is checked in.
@@ -1302,30 +1315,6 @@ fn review_list(svc: &AppService) -> Result<Vec<HardSentenceViewDto>, AppError> {
 }
 
 #[tauri::command]
-#[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
-fn log_study_checkin(
-    state: State<'_, ManagedApp>,
-    date: String,
-    activity: String,
-    active_ms: f64,
-) -> Result<StudyStatsViewDto, AppError> {
-    let svc = lock_app(&state)?;
-    let study = log_study_and_checkin(
-        svc.storage(),
-        &date,
-        svc.active_workspace_id(),
-        &activity,
-        active_ms.round() as i64,
-        "{}",
-    )?;
-    Ok(StudyStatsViewDto {
-        total_active_ms: study.total_active_ms as f64,
-        checkin_days: u32::try_from(study.checkin_days).unwrap_or(u32::MAX),
-        checked_in_today: study.checked_in_today,
-    })
-}
-
-#[tauri::command]
 fn start_recording(state: State<'_, ManagedApp>) -> Result<(), AppError> {
     let mut svc = lock_app(&state)?;
     Ok(svc.start_recording()?)
@@ -1797,17 +1786,38 @@ fn set_all_segments_selected(
 }
 
 #[tauri::command]
-#[allow(clippy::cast_precision_loss)]
+fn study_tick(state: State<'_, ManagedApp>, activity: Option<String>) -> Result<(), AppError> {
+    // A decode worker can own the session; never block the UI heartbeat on it.
+    if let Ok(mut svc) = state.0.try_lock() {
+        svc.study_tick(activity.as_deref())?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
 fn get_study_stats(
     state: State<'_, ManagedApp>,
-    today: String,
+    minutes: Option<u32>,
+    check: bool,
 ) -> Result<StudyStatsViewDto, AppError> {
     let svc = lock_app(&state)?;
-    let study = m5_get_study_stats(svc.storage(), &today)?;
+    let data = svc.study_dashboard(minutes, check)?;
+    let duration = |ms: i64| u32::try_from(ms).unwrap_or(u32::MAX);
     Ok(StudyStatsViewDto {
-        total_active_ms: study.total_active_ms as f64,
-        checkin_days: u32::try_from(study.checkin_days).unwrap_or(u32::MAX),
-        checked_in_today: study.checked_in_today,
+        total_active_ms: data.stats.total_active_ms.to_string(),
+        today_ms: duration(data.today_ms),
+        week_ms: duration(data.week_ms),
+        goal_ms: data.goal_ms,
+        checkin_days: u32::try_from(data.stats.checkin_days).unwrap_or(u32::MAX),
+        checked_in_today: data.stats.checked_in_today,
+        streak: data.streak,
+        days: data.days,
+        activities: data
+            .activities
+            .into_iter()
+            .map(|(k, ms)| (k, duration(ms)))
+            .collect(),
+        recent: data.recent,
     })
 }
 
@@ -1947,7 +1957,7 @@ fn build_specta() -> Builder<tauri::Wry> {
         get_vocab_entries,
         star_hard_sentence,
         get_hard_sentences,
-        log_study_checkin,
+        study_tick,
         get_study_stats,
         start_recording,
         cancel_recording,
