@@ -32,7 +32,45 @@ export function LibraryPanel({ onOpenFromPlaylist, onPractice, loading }: Librar
   const [drillIdx, setDrillIdx] = useState(0);
   const [drillInput, setDrillInput] = useState("");
   const [drillResult, setDrillResult] = useState<boolean | null>(null);
+  const [vocabSpeakResult, setVocabSpeakResult] = useState<Record<string, "pass" | "retry" | "listening">>({});
   const [exportNote, setExportNote] = useState<string | null>(null);
+
+  const testVocabPronunciation = (targetWord: string): void => {
+    if (typeof window === "undefined") return;
+    const w = window as unknown as Record<string, unknown>;
+    const Ctor = (w["SpeechRecognition"] ?? w["webkitSpeechRecognition"]) as
+      | (new () => {
+          lang: string;
+          interimResults: boolean;
+          start: () => void;
+          onresult: ((ev: { results: { [i: number]: { [j: number]: { transcript: string } } } }) => void) | null;
+          onerror: (() => void) | null;
+        })
+      | undefined;
+    if (typeof Ctor !== "function") {
+      setExportNote("当前浏览器内核不支持直接语音识别检测，请先点击「发音」跟读或在口语页评测。");
+      return;
+    }
+    const rec = new Ctor();
+    rec.lang = "en-US";
+    rec.interimResults = false;
+    setVocabSpeakResult((prev) => ({ ...prev, [targetWord]: "listening" }));
+    rec.onresult = (ev) => {
+      const spoken = (ev.results[0]?.[0]?.transcript ?? "").toLowerCase().trim();
+      const expected = targetWord.toLowerCase().trim();
+      const ok = spoken.includes(expected) || expected.includes(spoken);
+      setVocabSpeakResult((prev) => ({ ...prev, [targetWord]: ok ? "pass" : "retry" }));
+      setExportNote(
+        ok
+          ? `✓ 生词「${targetWord}」跟读识别通过（识别为：${spoken}）`
+          : `× 生词「${targetWord}」识别为「${spoken || "空"}」，建议再听原音跟读一遍`,
+      );
+    };
+    rec.onerror = () => {
+      setVocabSpeakResult((prev) => ({ ...prev, [targetWord]: "retry" }));
+    };
+    rec.start();
+  };
   const [syncDir, setSyncDir] = useState<string>(() => {
     try {
       return window.localStorage.getItem("echoloop.syncDir") ?? "";
@@ -254,6 +292,25 @@ export function LibraryPanel({ onOpenFromPlaylist, onPractice, loading }: Librar
                   className="rounded border border-zinc-700 px-1.5 py-0.5 text-[10px] text-sky-300 hover:bg-zinc-800"
                 >
                   {t("library.speak")}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    testVocabPronunciation(v.word);
+                  }}
+                  className={`rounded border px-1.5 py-0.5 text-[10px] ${
+                    vocabSpeakResult[v.word] === "pass"
+                      ? "border-emerald-700 text-emerald-300"
+                      : vocabSpeakResult[v.word] === "listening"
+                        ? "border-rose-700 text-rose-300"
+                        : "border-zinc-700 text-amber-300 hover:bg-zinc-800"
+                  }`}
+                >
+                  {vocabSpeakResult[v.word] === "listening"
+                    ? "聆听中..."
+                    : vocabSpeakResult[v.word] === "pass"
+                      ? "跟读✓"
+                      : "跟读检测"}
                 </button>
                 <span className="font-medium text-zinc-200">{v.word}</span>
               </div>

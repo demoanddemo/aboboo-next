@@ -1379,9 +1379,17 @@ fn review_list(svc: &AppService) -> Result<Vec<HardSentenceViewDto>, AppError> {
 }
 
 #[tauri::command]
-fn start_recording(state: State<'_, ManagedApp>) -> Result<(), AppError> {
+fn list_input_devices() -> Vec<String> {
+    AppService::list_input_devices()
+}
+
+#[tauri::command]
+fn start_recording(
+    state: State<'_, ManagedApp>,
+    device_name: Option<String>,
+) -> Result<(), AppError> {
     let mut svc = lock_app(&state)?;
-    Ok(svc.start_recording()?)
+    Ok(svc.start_recording_with_device(device_name)?)
 }
 
 #[tauri::command]
@@ -2156,6 +2164,7 @@ fn build_specta() -> Builder<tauri::Wry> {
         focus_review,
         study_tick,
         get_study_stats,
+        list_input_devices,
         start_recording,
         cancel_recording,
         poll_recording_level,

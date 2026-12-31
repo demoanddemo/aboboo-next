@@ -182,3 +182,17 @@ COACH: <用1-2句简洁中文点评学习者刚才那句英文，若有语法/�
     coachZh: (coachMatch?.[1] ?? "").trim(),
   };
 }
+
+export async function askAiRetellingEval(
+  referencePassage: string,
+  userRetelling: string,
+): Promise<string> {
+  const cfg = loadAiConfig();
+  return commands.aiChatCompletion(
+    cfg.baseUrl,
+    cfg.apiKey,
+    cfg.model,
+    "你是英语口语复述考官。请用简洁清晰的中文评估学习者的英文听后复述，输出：1. 评分（要点覆盖度/100 · 语法准确度/100 · 表达地道度/100）2. 遗漏的关键信息 3. 一段更地道自然的 2–3 句母语示范复述。控制在 240 字以内。",
+    `精听原文：${referencePassage}\n学习者复述：${userRetelling}`,
+  );
+}

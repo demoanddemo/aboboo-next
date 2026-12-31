@@ -26,6 +26,7 @@ import {
 } from "../../bindings.js";
 import { askAiProsodyMarks, askAiSpeakingCoach, formatAiError } from "../ai/aiClient.js";
 import { AiRoleplayDrawer } from "./AiRoleplayDrawer.js";
+import { lookupPhonemeDrill } from "./phonemeDrills.js";
 
 const SPEED_PRESETS = [0.5, 0.75, 0.85, 1.0, 1.25, 1.5] as const;
 
@@ -141,6 +142,15 @@ export function SpeakingPanel({
   const [recHistory, setRecHistory] = useState<RecordingHistoryViewDto[]>([]);
   const [showRecHistory, setShowRecHistory] = useState(false);
   const [showRoleplay, setShowRoleplay] = useState(false);
+  const [inputDevices, setInputDevices] = useState<string[]>([]);
+  const [selectedMic, setSelectedMic] = useState<string>(() => {
+    try {
+      return window.localStorage.getItem("echoloop.speaking.mic") ?? "";
+    } catch {
+      return "";
+    }
+  });
+  const [selectedPhoneme, setSelectedPhoneme] = useState<string | null>(null);
 
   const vadSpokeRef = useRef(false);
   const vadSilenceTicksRef = useRef(0);
@@ -167,6 +177,13 @@ export function SpeakingPanel({
   const selectedWordEndMs = selectedWord?.endMs ?? null;
 
   useEffect(() => {
+    void commands
+      .listInputDevices()
+      .then(setInputDevices)
+      .catch(() => {});
+  }, []);
+
+  useEffect(() => {
     return () => {
       if (isRecordingRef.current) {
         void commands.cancelRecording();
@@ -185,6 +202,7 @@ export function SpeakingPanel({
     }
     setSelectedWordIdx(null);
     setInspectedWordIdx(null);
+    setSelectedPhoneme(null);
     setScore(null);
     setAiErrMsg(null);
     setAbComparePhase("off");
@@ -445,7 +463,7 @@ export function SpeakingPanel({
       onTogglePlay();
     }
     void commands
-      .startRecording()
+      .startRecording(selectedMic.trim().length > 0 ? selectedMic : null)
       .then(() => {
         setRecording(true);
         if (withShadowing) {
@@ -576,6 +594,30 @@ export function SpeakingPanel({
               );
             })}
           </div>
+          {inputDevices.length > 0 && (
+            <select
+              aria-label="选择录音麦克风"
+              value={selectedMic}
+              disabled={recording || scoring}
+              onChange={(e) => {
+                const v = e.target.value;
+                setSelectedMic(v);
+                try {
+                  window.localStorage.setItem("echoloop.speaking.mic", v);
+                } catch {
+                  // ignore
+                }
+              }}
+              className="h-8 max-w-40 truncate rounded-lg border border-zinc-700 bg-zinc-950 px-2 text-[11px] text-zinc-200"
+            >
+              <option value="">默认麦克风</option>
+              {inputDevices.map((name) => (
+                <option key={name} value={name}>
+                  {name}
+                </option>
+              ))}
+            </select>
+          )}
           <button
             type="button"
             onClick={() => {
@@ -1117,16 +1159,84 @@ export function SpeakingPanel({
                             ? "bg-amber-950/50 text-amber-300 border-amber-800/60"
                             : "bg-rose-950/50 text-rose-300 border-rose-800/60";
                       return (
-                        <span
+                        <button
                           key={`${ph.phoneme}-${String(pIdx)}`}
-                          className={`rounded border px-1.5 py-0.5 font-mono text-[11px] ${phCls}`}
+                          type="button"
+                          onClick={() => {
+                            setSelectedPhoneme((prev) =>
+                              prev === ph.phoneme ? null : ph.phoneme,
+                            );
+                          }}
+                          title="点击查看该音素口型要点与最小对立词对比"
+                          className={`rounded border px-1.5 py-0.5 font-mono text-[11px] transition hover:brightness-125 ${phCls} ${
+                            selectedPhoneme === ph.phoneme ? "ring-1 ring-sky-400" : ""
+                          }`}
                         >
                           /{ph.phoneme}/ {!kidMode ? ps : ps >= 75 ? "★" : "○"}
-                        </span>
+                        </button>
                       );
                     })}
                   </div>
                 )}
+                {selectedPhoneme !== null && (() => {
+                  const drill = lookupPhonemeDrill(selectedPhoneme);
+                  const speakPair = (w: string): void => {
+                    if (typeof window === "undefined" || !("speechSynthesis" in window)) return;
+                    window.speechSynthesis.cancel();
+                    const u = new SpeechSynthesisUtterance(w);
+                    u.lang = "en-US";
+                    u.rate = 0.85;
+                    window.speechSynthesis.speak(u);
+                  };
+                  return (
+                    <div className="flex flex-col gap-1.5 rounded border border-sky-800/60 bg-sky-950/25 p-2 text-xs text-sky-100">
+                      <div className="flex items-center justify-between">
+                        <span className="font-semibold text-sky-300">
+                          音素 /{drill.symbol}/ 专项口型与对立词训练
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSelectedPhoneme(null);
+                          }}
+                          className="text-zinc-400 hover:text-zinc-200"
+                        >
+                          收起
+                        </button>
+                      </div>
+                      <p className="text-zinc-200">{drill.tipZh}</p>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-zinc-400">最小对立词（点击听对比）：</span>
+                        {drill.pairs.map(([a, b]) => (
+                          <span
+                            key={`${a}-${b}`}
+                            className="inline-flex items-center gap-1 rounded border border-zinc-700 bg-zinc-900 px-1.5 py-0.5"
+                          >
+                            <button
+                              type="button"
+                              onClick={() => {
+                                speakPair(a);
+                              }}
+                              className="font-mono text-emerald-300 hover:underline"
+                            >
+                              {a}
+                            </button>
+                            <span className="text-zinc-500">↔</span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                speakPair(b);
+                              }}
+                              className="font-mono text-amber-300 hover:underline"
+                            >
+                              {b}
+                            </button>
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  );
+                })()}
               </div>
             );
           })()}

@@ -1207,13 +1207,30 @@ impl AppService {
         })
     }
 
+    /// Lists available audio input device names.
+    pub fn list_input_devices() -> Vec<String> {
+        CpalRecorder::list_input_devices()
+    }
+
     /// Starts microphone recording (`T-601`).
     ///
     /// # Errors
     ///
     /// Returns [`AppServiceError`] if no default input device is available.
     pub fn start_recording(&mut self) -> Result<(), AppServiceError> {
-        let rec = CpalRecorder::start()?;
+        self.start_recording_with_device(None)
+    }
+
+    /// Starts microphone recording on an optional preferred input device.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AppServiceError`] if no input device is available.
+    pub fn start_recording_with_device(
+        &mut self,
+        device_name: Option<String>,
+    ) -> Result<(), AppServiceError> {
+        let rec = CpalRecorder::start_with_device(device_name)?;
         self.recorder = Some(rec);
         Ok(())
     }

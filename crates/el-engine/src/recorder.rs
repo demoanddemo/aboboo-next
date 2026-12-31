@@ -20,12 +20,33 @@ pub struct CpalRecorder {
 }
 
 impl CpalRecorder {
+    /// Lists available audio input device names on the current host.
+    pub fn list_input_devices() -> Vec<String> {
+        let host = cpal::default_host();
+        let Ok(devices) = host.input_devices() else {
+            return Vec::new();
+        };
+        devices
+            .filter_map(|d| d.name().ok())
+            .filter(|n| !n.trim().is_empty())
+            .collect()
+    }
+
     /// Opens the system default audio input device and begins recording mono `f32` samples.
     ///
     /// # Errors
     ///
     /// Returns [`EngineError::InvalidPcmCache`] if no input device or supported `f32` config exists.
     pub fn start() -> Result<Self, EngineError> {
+        Self::start_with_device(None)
+    }
+
+    /// Opens the requested audio input device (or system default if `None` / not found) and begins recording.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError::InvalidPcmCache`] if no input device or supported config exists.
+    pub fn start_with_device(device_name: Option<String>) -> Result<Self, EngineError> {
         let (prod, mut cons) = RingBuffer::<f32>::new(65_536);
         let running = Arc::new(AtomicBool::new(true));
         let running_cb = Arc::clone(&running);
@@ -37,7 +58,14 @@ impl CpalRecorder {
         let (shutdown_tx, shutdown_rx) = mpsc::channel::<()>();
 
         let stream_thread = thread::spawn(move || {
-            run_input_stream(prod, running_cb, level_cb, &init_tx, &shutdown_rx);
+            run_input_stream(
+                device_name.as_deref(),
+                prod,
+                running_cb,
+                level_cb,
+                &init_tx,
+                &shutdown_rx,
+            );
         });
 
         let sample_rate = init_rx.recv().map_err(|_| EngineError::InvalidPcmCache {
@@ -139,6 +167,7 @@ fn push_input_samples<T: Copy, F: Fn(T) -> f32>(
 }
 
 fn run_input_stream(
+    preferred_name: Option<&str>,
     mut prod: rtrb::Producer<f32>,
     running_cb: Arc<AtomicBool>,
     level_cb: Arc<AtomicU32>,
@@ -146,7 +175,12 @@ fn run_input_stream(
     shutdown_rx: &mpsc::Receiver<()>,
 ) {
     let host = cpal::default_host();
-    let Some(device) = host.default_input_device() else {
+    let matched = preferred_name.and_then(|wanted| {
+        host.input_devices()
+            .ok()?
+            .find(|d| d.name().ok().as_deref() == Some(wanted))
+    });
+    let Some(device) = matched.or_else(|| host.default_input_device()) else {
         let _ = init_tx.send(Err(EngineError::InvalidPcmCache {
             path: std::path::PathBuf::from("cpal:input"),
             reason: "no default audio input device".to_string(),

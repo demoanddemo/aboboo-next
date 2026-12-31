@@ -1,6 +1,6 @@
 import { MessageSquare, Mic, MicOff, Send, Sparkles, Volume2 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { askAiRoleplayTurn, formatAiError } from "../ai/aiClient.js";
+import { askAiRetellingEval, askAiRoleplayTurn, formatAiError } from "../ai/aiClient.js";
 
 interface AiRoleplayDrawerProps {
   contextSentence: string;
@@ -54,11 +54,16 @@ export function AiRoleplayDrawer({ contextSentence }: AiRoleplayDrawerProps) {
   const [listening, setListening] = useState(false);
   const [autoSpeak, setAutoSpeak] = useState(true);
   const [errMsg, setErrMsg] = useState<string | null>(null);
+  const [drawerTab, setDrawerTab] = useState<"roleplay" | "retell">("roleplay");
+  const [retellInput, setRetellInput] = useState("");
+  const [retellEval, setRetellEval] = useState<string | null>(null);
   const recRef = useRef<BrowserSpeechRecognition | null>(null);
 
   useEffect(() => {
     setTurns([]);
     setDraft("");
+    setRetellInput("");
+    setRetellEval(null);
     setErrMsg(null);
   }, [contextSentence]);
 
@@ -123,7 +128,11 @@ export function AiRoleplayDrawer({ contextSentence }: AiRoleplayDrawerProps) {
       const spoken = ev.results[0]?.[0]?.transcript ?? "";
       setListening(false);
       if (spoken.trim().length > 0) {
-        sendMessage(spoken, false);
+        if (drawerTab === "retell") {
+          setRetellInput((prev) => (prev.trim().length > 0 ? `${prev} ${spoken}` : spoken));
+        } else {
+          sendMessage(spoken, false);
+        }
       }
     };
     rec.onerror = (ev) => {
@@ -141,31 +150,60 @@ export function AiRoleplayDrawer({ contextSentence }: AiRoleplayDrawerProps) {
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           <MessageSquare className="h-4 w-4 text-sky-400" />
-          <span className="font-semibold text-zinc-100">AI 情景口语对话（基于当前句段）</span>
-        </div>
-        <div className="flex items-center gap-2">
-          <label className="flex cursor-pointer items-center gap-1 text-zinc-400">
-            <input
-              type="checkbox"
-              checked={autoSpeak}
-              onChange={(e) => {
-                setAutoSpeak(e.target.checked);
+          <div className="flex items-center gap-1 rounded border border-zinc-800 bg-zinc-900 p-0.5">
+            <button
+              type="button"
+              onClick={() => {
+                setDrawerTab("roleplay");
               }}
-            />
-            AI 自动朗读
-          </label>
-          <button
-            type="button"
-            disabled={loading || contextSentence.trim().length === 0}
-            onClick={() => {
-              sendMessage("", true);
-            }}
-            className="el-btn el-btn-sm el-btn-accent-soft disabled:opacity-40"
-          >
-            <Sparkles className="h-3.5 w-3.5" />
-            {turns.length === 0 ? "开始情景对话" : "换个开场"}
-          </button>
+              className={`rounded px-2 py-0.5 ${
+                drawerTab === "roleplay"
+                  ? "bg-sky-600 text-white"
+                  : "text-zinc-400 hover:text-zinc-200"
+              }`}
+            >
+              AI 情景对话
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setDrawerTab("retell");
+              }}
+              className={`rounded px-2 py-0.5 ${
+                drawerTab === "retell"
+                  ? "bg-sky-600 text-white"
+                  : "text-zinc-400 hover:text-zinc-200"
+              }`}
+            >
+              听后复述评估
+            </button>
+          </div>
         </div>
+        {drawerTab === "roleplay" && (
+          <div className="flex items-center gap-2">
+            <label className="flex cursor-pointer items-center gap-1 text-zinc-400">
+              <input
+                type="checkbox"
+                checked={autoSpeak}
+                onChange={(e) => {
+                  setAutoSpeak(e.target.checked);
+                }}
+              />
+              AI 自动朗读
+            </label>
+            <button
+              type="button"
+              disabled={loading || contextSentence.trim().length === 0}
+              onClick={() => {
+                sendMessage("", true);
+              }}
+              className="el-btn el-btn-sm el-btn-accent-soft disabled:opacity-40"
+            >
+              <Sparkles className="h-3.5 w-3.5" />
+              {turns.length === 0 ? "开始情景对话" : "换个开场"}
+            </button>
+          </div>
+        )}
       </div>
 
       {errMsg !== null && (
@@ -173,6 +211,61 @@ export function AiRoleplayDrawer({ contextSentence }: AiRoleplayDrawerProps) {
           {errMsg}
         </p>
       )}
+
+      {drawerTab === "retell" ? (
+        <div className="flex flex-col gap-2.5">
+          <p className="text-zinc-400">
+            请用你自己的英文复述刚才听到的内容（可语音录入或手动输入），AI 将从要点覆盖度、语法与地道度三个维度点评：
+          </p>
+          <textarea
+            rows={3}
+            value={retellInput}
+            onChange={(e) => {
+              setRetellInput(e.target.value);
+            }}
+            placeholder="用自己的英文复述本句或本段要点..."
+            className="w-full rounded-md border border-zinc-700 bg-zinc-900 p-2.5 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-sky-500 focus:outline-none"
+          />
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={loading}
+              onClick={toggleVoiceInput}
+              className={`el-btn el-btn-sm ${listening ? "el-btn-danger" : ""}`}
+            >
+              {listening ? <MicOff className="h-3.5 w-3.5" /> : <Mic className="h-3.5 w-3.5" />}
+              {listening ? "正在聆听..." : "语音复述"}
+            </button>
+            <button
+              type="button"
+              disabled={loading || retellInput.trim().length === 0}
+              onClick={() => {
+                setErrMsg(null);
+                setLoading(true);
+                void askAiRetellingEval(contextSentence, retellInput)
+                  .then(setRetellEval)
+                  .catch((err: unknown) => {
+                    setErrMsg(formatAiError(err));
+                  })
+                  .finally(() => {
+                    setLoading(false);
+                  });
+              }}
+              className="el-btn el-btn-primary el-btn-sm disabled:opacity-40"
+            >
+              <Sparkles className="h-3.5 w-3.5" />
+              {loading ? "AI 评估中..." : "提交复述并评分"}
+            </button>
+          </div>
+          {retellEval !== null && (
+            <div className="rounded-lg border border-emerald-800/60 bg-emerald-950/25 p-3 leading-relaxed whitespace-pre-wrap text-emerald-100">
+              <div className="mb-1 font-semibold text-emerald-300">📝 AI 复述评估报告</div>
+              {retellEval}
+            </div>
+          )}
+        </div>
+      ) : (
+        <>
 
       {turns.length > 0 && (
         <div className="flex max-h-60 flex-col gap-2 overflow-y-auto pr-1">
@@ -248,6 +341,8 @@ export function AiRoleplayDrawer({ contextSentence }: AiRoleplayDrawerProps) {
           {loading ? "思考中..." : "发送"}
         </button>
       </div>
+        </>
+      )}
     </div>
   );
 }
