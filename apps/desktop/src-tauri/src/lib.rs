@@ -1949,6 +1949,92 @@ fn playback_to_dto(snap: PlaybackSnapshot) -> PlaybackViewDto {
 }
 
 #[tauri::command]
+async fn ai_chat_completion(
+    base_url: String,
+    api_key: String,
+    model: String,
+    system_prompt: String,
+    user_prompt: String,
+) -> Result<String, AppError> {
+    let base = base_url.trim().trim_end_matches('/');
+    if base.is_empty() || model.trim().is_empty() {
+        return Err(AppError {
+            code: "AI_CONFIG_MISSING".to_string(),
+            message_key: "errors.generic".to_string(),
+            detail: Some("请先在「设置与关于」中填写 AI Base URL 与模型名称。".to_string()),
+        });
+    }
+    let endpoint = if base.ends_with("/chat/completions") {
+        base.to_string()
+    } else {
+        format!("{base}/chat/completions")
+    };
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(45))
+        .build()
+        .map_err(|e| AppError {
+            code: "AI_HTTP_ERROR".to_string(),
+            message_key: "errors.generic".to_string(),
+            detail: Some(e.to_string()),
+        })?;
+
+    let payload = serde_json::json!({
+        "model": model.trim(),
+        "temperature": 0.4,
+        "messages": [
+            { "role": "system", "content": system_prompt },
+            { "role": "user", "content": user_prompt }
+        ]
+    });
+
+    let mut req = client.post(&endpoint).json(&payload);
+    let key = api_key.trim();
+    if !key.is_empty() {
+        req = req.bearer_auth(key);
+    }
+
+    let resp = req.send().await.map_err(|e| AppError {
+        code: "AI_NETWORK_ERROR".to_string(),
+        message_key: "errors.generic".to_string(),
+        detail: Some(format!("AI 请求失败: {e}")),
+    })?;
+    let status = resp.status();
+    let text = resp.text().await.map_err(|e| AppError {
+        code: "AI_READ_ERROR".to_string(),
+        message_key: "errors.generic".to_string(),
+        detail: Some(e.to_string()),
+    })?;
+    if !status.is_success() {
+        let preview: String = text.chars().take(240).collect();
+        return Err(AppError {
+            code: "AI_API_ERROR".to_string(),
+            message_key: "errors.generic".to_string(),
+            detail: Some(format!("AI 接口返回 HTTP {status}: {preview}")),
+        });
+    }
+
+    let json: serde_json::Value = serde_json::from_str(&text).map_err(|e| AppError {
+        code: "AI_PARSE_ERROR".to_string(),
+        message_key: "errors.generic".to_string(),
+        detail: Some(format!("AI 响应解析失败: {e}")),
+    })?;
+    let content = json
+        .pointer("/choices/0/message/content")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if content.is_empty() {
+        return Err(AppError {
+            code: "AI_EMPTY_RESPONSE".to_string(),
+            message_key: "errors.generic".to_string(),
+            detail: Some("AI 返回内容为空".to_string()),
+        });
+    }
+    Ok(content)
+}
+
+#[tauri::command]
 async fn pick_media_file() -> Result<Option<String>, AppError> {
     let picked = tauri::async_runtime::spawn_blocking(|| {
         rfd::FileDialog::new()
@@ -1973,6 +2059,7 @@ async fn pick_media_file() -> Result<Option<String>, AppError> {
 fn build_specta() -> Builder<tauri::Wry> {
     Builder::<tauri::Wry>::new().commands(collect_commands![
         app_health,
+        ai_chat_completion,
         pick_media_file,
         open_media,
         dispatch_repeat_action,

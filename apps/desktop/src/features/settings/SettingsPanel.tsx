@@ -9,6 +9,14 @@ import {
 } from "@echoloop/keymap";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
+import {
+  AI_PRESETS,
+  formatAiError,
+  loadAiConfig,
+  saveAiConfig,
+  testAiConnection,
+  type AiConfig,
+} from "../ai/aiClient.js";
 
 interface SettingsPanelProps {
   bindings: KeyBinding[];
@@ -39,6 +47,10 @@ export function SettingsPanel({ bindings, onChangeBindings }: SettingsPanelProps
   const [capturingId, setCapturingId] = useState<string | null>(null);
   const [conflictMsg, setConflictMsg] = useState<string | null>(null);
   const [ioStatus, setIoStatus] = useState<string | null>(null);
+  const [aiCfg, setAiCfg] = useState<AiConfig>(() => loadAiConfig());
+  const [showApiKey, setShowApiKey] = useState(false);
+  const [aiStatus, setAiStatus] = useState<string | null>(null);
+  const [aiTesting, setAiTesting] = useState(false);
 
   const isMac =
     typeof navigator !== "undefined" && /Mac|iPhone|iPad/i.test(navigator.userAgent);
@@ -115,6 +127,125 @@ export function SettingsPanel({ bindings, onChangeBindings }: SettingsPanelProps
 
   return (
     <div className="flex flex-col gap-4">
+      {/* Unified AI Model Config (v0.3.0) */}
+      <section className="flex flex-col gap-3 rounded-lg border border-sky-900/50 bg-zinc-900/70 p-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="text-sm font-semibold text-zinc-100">AI 模型配置中心（OpenAI 兼容 / 本地 Ollama）</h2>
+            <p className="text-xs text-zinc-400">
+              一次配置即可在「句乐部 AI 句子精讲」「口语 AI 发音私教」「AI 重音连读标注」中通用。
+            </p>
+          </div>
+          <div className="flex flex-wrap gap-1.5 text-xs">
+            {AI_PRESETS.map((p) => (
+              <button
+                key={p.id}
+                type="button"
+                onClick={() => {
+                  const next: AiConfig = {
+                    baseUrl: p.baseUrl,
+                    apiKey: p.needsKey ? aiCfg.apiKey : "",
+                    model: p.model,
+                  };
+                  setAiCfg(next);
+                  saveAiConfig(next);
+                  setAiStatus(`已切换预设：${p.label}`);
+                }}
+                className="rounded border border-zinc-700 bg-zinc-950 px-2 py-1 text-zinc-300 hover:border-sky-500 hover:text-sky-300"
+              >
+                {p.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="grid gap-3 text-xs sm:grid-cols-3">
+          <label className="flex flex-col gap-1 text-zinc-300">
+            <span>API Base URL</span>
+            <input
+              type="text"
+              value={aiCfg.baseUrl}
+              onChange={(e) => {
+                setAiCfg({ ...aiCfg, baseUrl: e.target.value });
+              }}
+              placeholder="https://api.deepseek.com/v1"
+              className="rounded border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 text-zinc-100 focus:border-sky-500 focus:outline-none"
+            />
+          </label>
+          <label className="flex flex-col gap-1 text-zinc-300">
+            <span>模型名称（Model）</span>
+            <input
+              type="text"
+              value={aiCfg.model}
+              onChange={(e) => {
+                setAiCfg({ ...aiCfg, model: e.target.value });
+              }}
+              placeholder="deepseek-chat / qwen2.5:7b"
+              className="rounded border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 text-zinc-100 focus:border-sky-500 focus:outline-none"
+            />
+          </label>
+          <label className="flex flex-col gap-1 text-zinc-300">
+            <span>API Key（本地 Ollama 可留空）</span>
+            <div className="flex gap-1">
+              <input
+                type={showApiKey ? "text" : "password"}
+                value={aiCfg.apiKey}
+                onChange={(e) => {
+                  setAiCfg({ ...aiCfg, apiKey: e.target.value });
+                }}
+                placeholder="sk-..."
+                className="flex-1 rounded border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 text-zinc-100 focus:border-sky-500 focus:outline-none"
+              />
+              <button
+                type="button"
+                onClick={() => {
+                  setShowApiKey((v) => !v);
+                }}
+                className="rounded border border-zinc-700 px-2 text-zinc-400 hover:bg-zinc-800"
+              >
+                {showApiKey ? "隐藏" : "显示"}
+              </button>
+            </div>
+          </label>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          <button
+            type="button"
+            onClick={() => {
+              saveAiConfig(aiCfg);
+              setAiStatus("AI 配置已保存到本地。");
+            }}
+            className="rounded bg-sky-600 px-3 py-1.5 font-medium text-white hover:bg-sky-500"
+          >
+            保存配置
+          </button>
+          <button
+            type="button"
+            disabled={aiTesting}
+            onClick={() => {
+              saveAiConfig(aiCfg);
+              setAiTesting(true);
+              setAiStatus("正在测试连接...");
+              void testAiConnection(aiCfg)
+                .then((reply) => {
+                  setAiStatus(`✓ 连接成功，模型响应：${reply}`);
+                })
+                .catch((err: unknown) => {
+                  setAiStatus(`× 连接失败：${formatAiError(err)}`);
+                })
+                .finally(() => {
+                  setAiTesting(false);
+                });
+            }}
+            className="rounded border border-emerald-700 px-3 py-1.5 text-emerald-300 hover:bg-emerald-950/40 disabled:opacity-40"
+          >
+            {aiTesting ? "测试中..." : "测试连接"}
+          </button>
+          {aiStatus !== null && <span className="text-zinc-300">{aiStatus}</span>}
+        </div>
+      </section>
+
       {/* Keymap Settings (T-307) */}
       <section className="flex flex-col gap-3 rounded-lg border border-zinc-800 bg-zinc-900/70 p-4">
         <div className="flex flex-wrap items-center justify-between gap-2">

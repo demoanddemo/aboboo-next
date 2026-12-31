@@ -5,15 +5,18 @@ import {
   Flame,
   Keyboard,
   RotateCcw,
+  Sparkles,
   Star,
   Volume2,
   VolumeX,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { commands, type SegmentViewDto } from "../../bindings.js";
+import { askAiSentenceExplain, formatAiError } from "../ai/aiClient.js";
 
 interface EarthwormPanelProps {
   activeSegment: SegmentViewDto;
+  segments?: SegmentViewDto[];
   onReplay: () => void;
   onNextSegment: () => void;
   onSentencePassed?: (typedText: string) => void;
@@ -169,6 +172,7 @@ function speakSingleWord(word: string): void {
 
 export function EarthwormPanel({
   activeSegment,
+  segments = [],
   onReplay,
   onNextSegment,
   onSentencePassed,
@@ -197,6 +201,20 @@ export function EarthwormPanel({
       return false;
     }
   });
+  const [autoPlay, setAutoPlay] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem("echoloop.julebu.autoPlay") === "1";
+    } catch {
+      return false;
+    }
+  });
+  const [passedIds, setPassedIds] = useState<string[]>([]);
+  const [retryIds, setRetryIds] = useState<string[]>([]);
+  const [totalTypedWords, setTotalTypedWords] = useState(0);
+  const [totalElapsedMs, setTotalElapsedMs] = useState(0);
+  const [aiExplainCache, setAiExplainCache] = useState<Record<string, string>>({});
+  const [aiExplainLoading, setAiExplainLoading] = useState(false);
+  const [aiExplainErr, setAiExplainErr] = useState<string | null>(null);
 
   const tokens = useMemo(() => tokenizeSentence(activeSegment.text), [activeSegment.text]);
   const wordSlots = useMemo(() => tokens.filter((t) => t.isWord), [tokens]);
@@ -233,7 +251,11 @@ export function EarthwormPanel({
 
   useEffect(() => {
     resetForSegment();
-  }, [activeSegment.id, resetForSegment]);
+    setAiExplainErr(null);
+    if (autoPlay) {
+      onReplay();
+    }
+  }, [activeSegment.id, resetForSegment, autoPlay, onReplay]);
 
   // In Answer celebration screen, Enter / Space advances to next sentence
   useEffect(() => {
@@ -263,8 +285,15 @@ export function EarthwormPanel({
 
       if (allRight) {
         if (soundOn) playSynthSound("right");
+        const durMs = Math.max(200, Date.now() - startAtRef.current);
         setCombo((c) => c + 1);
-        setElapsedSec(Math.max(0.1, Math.round((Date.now() - startAtRef.current) / 100) / 10));
+        setElapsedSec(Math.max(0.1, Math.round(durMs / 100) / 10));
+        setTotalTypedWords((w) => w + wordSlots.length);
+        setTotalElapsedMs((ms) => ms + durMs);
+        setPassedIds((prev) => (prev.includes(activeSegment.id) ? prev : [...prev, activeSegment.id]));
+        if (wrongAttempts === 0) {
+          setRetryIds((prev) => prev.filter((id) => id !== activeSegment.id));
+        }
         onSentencePassed?.(currentInputs.join(" "));
         if (autoNext) {
           onNextSegment();
@@ -278,13 +307,14 @@ export function EarthwormPanel({
       setCombo(0);
       setPhase("fix");
       setShakeTick((k) => k + 1);
+      setRetryIds((prev) => (prev.includes(activeSegment.id) ? prev : [...prev, activeSegment.id]));
       setWrongAttempts((n) => {
         const next = n + 1;
         if (next >= 3) setShowAnswerTip(true);
         return next;
       });
     },
-    [wordSlots, soundOn, autoNext, onNextSegment, onSentencePassed],
+    [wordSlots, soundOn, autoNext, onNextSegment, onSentencePassed, activeSegment.id, wrongAttempts],
   );
 
   const jumpToNextWrongWord = useCallback(
@@ -405,10 +435,56 @@ export function EarthwormPanel({
     );
   }
 
+  const currentSegIndex = segments.findIndex((s) => s.id === activeSegment.id);
+  const progressPct =
+    segments.length > 0 && currentSegIndex >= 0
+      ? Math.round(((currentSegIndex + 1) / segments.length) * 100)
+      : 0;
+  const sessionWpm =
+    totalElapsedMs >= 1000 ? Math.round((totalTypedWords * 60_000) / totalElapsedMs) : 0;
+  const aiExplainText = aiExplainCache[activeSegment.id] ?? null;
+
+  const handleAskAiExplain = (): void => {
+    setAiExplainErr(null);
+    setAiExplainLoading(true);
+    void askAiSentenceExplain(activeSegment.text, activeSegment.translation)
+      .then((res) => {
+        setAiExplainCache((prev) => ({ ...prev, [activeSegment.id]: res }));
+      })
+      .catch((err: unknown) => {
+        setAiExplainErr(formatAiError(err));
+      })
+      .finally(() => {
+        setAiExplainLoading(false);
+      });
+  };
+
   let wordCursor = -1;
 
   return (
     <div className="flex flex-col gap-4 rounded-xl border border-fuchsia-900/40 bg-zinc-950/80 p-5">
+      {segments.length > 0 && (
+        <div className="flex flex-col gap-1.5">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-zinc-400">
+            <span>
+              课程进度：第 {currentSegIndex >= 0 ? currentSegIndex + 1 : 1} / {segments.length} 句 ·
+              已通关 {passedIds.length} 句
+              {sessionWpm > 0 ? ` · ${String(sessionWpm)} WPM` : ""}
+            </span>
+            {retryIds.length > 0 && (
+              <span className="rounded bg-rose-950/50 px-2 py-0.5 text-rose-300">
+                错句待回炉：{retryIds.length} 句
+              </span>
+            )}
+          </div>
+          <div className="h-1.5 w-full overflow-hidden rounded-full bg-zinc-800">
+            <div
+              className="h-full bg-gradient-to-r from-fuchsia-500 to-sky-400 transition-all"
+              style={{ width: `${String(progressPct)}%` }}
+            />
+          </div>
+        </div>
+      )}
       {/* Top Bar: sub-mode + toggles + combo */}
       <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
         <div className="flex flex-wrap items-center gap-2">
@@ -474,6 +550,22 @@ export function EarthwormPanel({
           <label className="flex cursor-pointer items-center gap-1">
             <input
               type="checkbox"
+              checked={autoPlay}
+              onChange={(e) => {
+                const v = e.target.checked;
+                setAutoPlay(v);
+                try {
+                  window.localStorage.setItem("echoloop.julebu.autoPlay", v ? "1" : "0");
+                } catch {
+                  // ignore
+                }
+              }}
+            />
+            切句自动播音
+          </label>
+          <label className="flex cursor-pointer items-center gap-1">
+            <input
+              type="checkbox"
               checked={autoNext}
               onChange={(e) => {
                 const v = e.target.checked;
@@ -518,8 +610,31 @@ export function EarthwormPanel({
             {showAnswerTip ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
             {showAnswerTip ? "隐藏答案" : "答案提示 (Alt+H)"}
           </button>
+          <button
+            type="button"
+            disabled={aiExplainLoading}
+            onClick={handleAskAiExplain}
+            className="el-btn el-btn-sm el-btn-accent-soft disabled:opacity-40"
+            title="调用 AI 拆解本句语法、地道搭配与连读要点"
+          >
+            <Sparkles className="h-3.5 w-3.5" />
+            {aiExplainLoading ? "AI 解析中..." : "AI 精讲"}
+          </button>
         </div>
       </div>
+
+      {aiExplainErr !== null && (
+        <div className="rounded-md border border-rose-800/70 bg-rose-950/30 px-3 py-2 text-xs text-rose-300">
+          {aiExplainErr}
+        </div>
+      )}
+
+      {aiExplainText !== null && (
+        <div className="rounded-lg border border-sky-800/60 bg-sky-950/25 px-3.5 py-2.5 text-xs leading-relaxed whitespace-pre-wrap text-sky-100">
+          <div className="mb-1 font-semibold text-sky-300">✨ AI 句子精讲</div>
+          {aiExplainText}
+        </div>
+      )}
 
       {phase === "answer" ? (
         /* Earthworm Answer Celebration View */

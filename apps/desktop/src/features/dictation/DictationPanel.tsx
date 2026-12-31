@@ -628,6 +628,7 @@ export function DictationPanel({
       {mode === "julebu" && (
         <EarthwormPanel
           activeSegment={activeSegment}
+          segments={segments}
           onReplay={onReplay}
           onNextSegment={onNextSegment}
           onSentencePassed={(typed) => {

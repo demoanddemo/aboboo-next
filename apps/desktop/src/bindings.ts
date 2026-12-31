@@ -7,6 +7,7 @@ import * as __TAURI_EVENT from "@tauri-apps/api/event";
 /** Commands */
 export const commands = {
 	appHealth: (options?: InvokeOptions) => __TAURI_INVOKE<HealthStatus>("app_health", undefined, options),
+	aiChatCompletion: (baseUrl: string, apiKey: string, model: string, systemPrompt: string, userPrompt: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("ai_chat_completion", { baseUrl, apiKey, model, systemPrompt, userPrompt }, options),
 	pickMediaFile: (options?: InvokeOptions) => __TAURI_INVOKE<string | null>("pick_media_file", undefined, options),
 	openMedia: (path: string, reviewId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<WorkspaceViewDto_Serialize>("open_media", { path, reviewId }, options),
 	dispatchRepeatAction: (action: string, options?: InvokeOptions) => __TAURI_INVOKE<PlaybackViewDto_Serialize>("dispatch_repeat_action", { action }, options),

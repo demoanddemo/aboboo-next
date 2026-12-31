@@ -19,6 +19,7 @@ import {
   type SpeakingScoreViewDto,
   type WordTimingViewDto,
 } from "../../bindings.js";
+import { askAiProsodyMarks, askAiSpeakingCoach, formatAiError } from "../ai/aiClient.js";
 
 const SPEED_PRESETS = [0.5, 0.75, 0.85, 1.0, 1.25, 1.5] as const;
 
@@ -119,6 +120,11 @@ export function SpeakingPanel({
   const [inspectedWordIdx, setInspectedWordIdx] = useState<number | null>(null);
   const [abComparePhase, setAbComparePhase] = useState<"off" | "ref" | "user">("off");
   const [errMsg, setErrMsg] = useState<string | null>(null);
+  const [aiProsodyMap, setAiProsodyMap] = useState<Record<string, string>>({});
+  const [aiProsodyLoading, setAiProsodyLoading] = useState(false);
+  const [aiCoachMap, setAiCoachMap] = useState<Record<string, string>>({});
+  const [aiCoachLoading, setAiCoachLoading] = useState(false);
+  const [aiErrMsg, setAiErrMsg] = useState<string | null>(null);
 
   const userAudioRef = useRef<HTMLAudioElement | null>(null);
 
@@ -160,6 +166,7 @@ export function SpeakingPanel({
     setSelectedWordIdx(null);
     setInspectedWordIdx(null);
     setScore(null);
+    setAiErrMsg(null);
     setAbComparePhase("off");
     if (activeSegmentId === null) {
       setWords([]);
@@ -610,9 +617,45 @@ export function SpeakingPanel({
         </div>
       </div>
 
-      <p className="rounded bg-zinc-950/70 px-3 py-2 text-sm text-zinc-200">
-        {activeSegment.text.length > 0 ? activeSegment.text : t("player.noText")}
-      </p>
+      <div className="flex flex-col gap-2 rounded bg-zinc-950/70 px-3 py-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <p className="text-sm text-zinc-200">
+            {activeSegment.text.length > 0 ? activeSegment.text : t("player.noText")}
+          </p>
+          {activeSegment.text.trim().length > 0 && (
+            <button
+              type="button"
+              disabled={aiProsodyLoading}
+              onClick={() => {
+                setAiErrMsg(null);
+                setAiProsodyLoading(true);
+                void askAiProsodyMarks(activeSegment.text)
+                  .then((txt) => {
+                    setAiProsodyMap((prev) => ({ ...prev, [activeSegment.id]: txt }));
+                  })
+                  .catch((err: unknown) => {
+                    setAiErrMsg(formatAiError(err));
+                  })
+                  .finally(() => {
+                    setAiProsodyLoading(false);
+                  });
+              }}
+              className="el-btn el-btn-sm el-btn-accent-soft disabled:opacity-40"
+            >
+              <Sparkles className="h-3.5 w-3.5" strokeWidth={1.85} />
+              {aiProsodyLoading ? "AI 标注中..." : "AI 标注重音与连读"}
+            </button>
+          )}
+        </div>
+        {aiProsodyMap[activeSegment.id] !== undefined && (
+          <div className="rounded border border-sky-800/60 bg-sky-950/25 px-2.5 py-1.5 text-xs leading-relaxed whitespace-pre-wrap text-sky-100">
+            {aiProsodyMap[activeSegment.id]}
+          </div>
+        )}
+        {aiErrMsg !== null && (
+          <p className="text-xs text-rose-300">{aiErrMsg}</p>
+        )}
+      </div>
 
       {words.length > 0 && (
         <div className="flex flex-col gap-2 rounded bg-zinc-950/50 p-3">
@@ -924,6 +967,46 @@ export function SpeakingPanel({
               </div>
             );
           })()}
+
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-zinc-800/80 pt-2 text-xs">
+            <span className="text-zinc-400">
+              AI 发音私教（结合逐词/音素得分生成纠音指导）
+            </span>
+            <button
+              type="button"
+              disabled={aiCoachLoading}
+              onClick={() => {
+                setAiErrMsg(null);
+                setAiCoachLoading(true);
+                void askAiSpeakingCoach(
+                  activeSegment.text,
+                  score.overall ?? 0,
+                  score.intonation ?? 0,
+                  score.fluency ?? 0,
+                  score.wordScores,
+                )
+                  .then((txt) => {
+                    setAiCoachMap((prev) => ({ ...prev, [score.recordingId]: txt }));
+                  })
+                  .catch((err: unknown) => {
+                    setAiErrMsg(formatAiError(err));
+                  })
+                  .finally(() => {
+                    setAiCoachLoading(false);
+                  });
+              }}
+              className="el-btn el-btn-sm el-btn-primary disabled:opacity-40"
+            >
+              <Sparkles className="h-3.5 w-3.5" strokeWidth={1.85} />
+              {aiCoachLoading ? "AI 点评中..." : "AI 发音私教点评"}
+            </button>
+          </div>
+          {aiCoachMap[score.recordingId] !== undefined && (
+            <div className="rounded-lg border border-emerald-800/60 bg-emerald-950/25 px-3 py-2 text-xs leading-relaxed whitespace-pre-wrap text-emerald-100">
+              <div className="mb-1 font-semibold text-emerald-300">🎙️ AI 发音私教点评</div>
+              {aiCoachMap[score.recordingId]}
+            </div>
+          )}
 
           {kidMode ? (
             (() => {
