@@ -1,9 +1,10 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { computeMonkeyMetrics, ENGLISH_200_WORDS, generateMonkeyWords } from "./english200.js";
+import { ENGLISH_1K_WORDS, MONKEY_QUOTES } from "./monkeyData.js";
 import { MonkeyTypePanel } from "./MonkeyTypePanel.js";
 
-describe("MonkeyTypePanel & metrics", () => {
+describe("MonkeyTypePanel & 100% authentic engine", () => {
   it("computes Monkeytype-standard WPM, raw WPM, accuracy, and consistency", () => {
     const targets = ["the", "quick", "brown", "fox"];
     const typed = ["the", "quick", "brwon", "fox"];
@@ -15,15 +16,21 @@ describe("MonkeyTypePanel & metrics", () => {
     expect(m.incorrectChars).toBe(2);
   });
 
-  it("generates words from English 200 and renders MonkeyTypePanel", () => {
+  it("bundles authentic Monkeytype English 200, English 1k, and 4 quote buckets", () => {
     expect(ENGLISH_200_WORDS.length).toBe(200);
+    expect(ENGLISH_1K_WORDS.length).toBe(1000);
+    expect(MONKEY_QUOTES.short.length).toBe(20);
+    expect(MONKEY_QUOTES.medium.length).toBe(20);
+    expect(MONKEY_QUOTES.long.length).toBe(20);
+    expect(MONKEY_QUOTES.thicc.length).toBe(20);
+
     const list = generateMonkeyWords(20, { punctuation: true, numbers: true });
     expect(list.length).toBe(20);
 
     const html = renderToStaticMarkup(<MonkeyTypePanel segments={[]} />);
-    expect(html).toContain("Monkeytype 打字练习");
-    expect(html).toContain("计时");
-    expect(html).toContain("计词");
-    expect(html).toContain("当前字幕");
+    expect(html).toContain("punctuation");
+    expect(html).toContain("quote");
+    expect(html).toContain("zen");
+    expect(html).toContain("serika dark");
   });
 });
