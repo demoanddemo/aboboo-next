@@ -59,6 +59,8 @@ export const commands = {
 	cancelRecording: (options?: InvokeOptions) => __TAURI_INVOKE<null>("cancel_recording", undefined, options),
 	pollRecordingLevel: (options?: InvokeOptions) => __TAURI_INVOKE<number | null>("poll_recording_level", undefined, options),
 	stopRecordingAndScore: (segmentId: string, startMs: number | null, endMs: number | null, options?: InvokeOptions) => __TAURI_INVOKE<SpeakingScoreViewDto>("stop_recording_and_score", { segmentId, startMs, endMs }, options),
+	listSegmentRecordings: (segmentId: string, options?: InvokeOptions) => __TAURI_INVOKE<RecordingHistoryViewDto[]>("list_segment_recordings", { segmentId }, options),
+	deleteRecording: (recordingId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_recording", { recordingId }, options),
 	transcribeMedia: (lang: string | null, options?: InvokeOptions) => __TAURI_INVOKE<SegmentViewDto[]>("transcribe_media", { lang }, options),
 	alignTranscript: (transcript: string, options?: InvokeOptions) => __TAURI_INVOKE<SegmentViewDto[]>("align_transcript", { transcript }, options),
 	lookupWord: (query: string, mode: string, options?: InvokeOptions) => __TAURI_INVOKE<DictEntryDto_Serialize[]>("lookup_word", { query, mode }, options),
@@ -587,6 +589,22 @@ export type RecentLessonDto = {
 	positionMs: number,
 	/**  Media length. */
 	durationMs: number,
+};
+
+/**  Historical speaking recording item DTO. */
+export type RecordingHistoryViewDto = {
+	/**  Recording ULID. */
+	recordingId: string,
+	/**  Duration in ms. */
+	durationMs: number | null,
+	/**  Creation epoch seconds. */
+	createdAt: number | null,
+	/**  Overall score (`0..=100`). */
+	overall: number | null,
+	/**  Intonation score. */
+	intonation: number | null,
+	/**  Fluency score. */
+	fluency: number | null,
 };
 
 /**  Active A-B region DTO. */

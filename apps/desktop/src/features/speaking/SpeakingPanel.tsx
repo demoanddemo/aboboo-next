@@ -1,4 +1,7 @@
 import {
+  Activity,
+  History,
+  MessageSquare,
   Mic,
   Pause,
   Play,
@@ -9,17 +12,20 @@ import {
   Sparkles,
   Square,
   Target,
+  Trash2,
   X,
 } from "lucide-react";
 import { type RefObject, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   commands,
+  type RecordingHistoryViewDto,
   type SegmentViewDto,
   type SpeakingScoreViewDto,
   type WordTimingViewDto,
 } from "../../bindings.js";
 import { askAiProsodyMarks, askAiSpeakingCoach, formatAiError } from "../ai/aiClient.js";
+import { AiRoleplayDrawer } from "./AiRoleplayDrawer.js";
 
 const SPEED_PRESETS = [0.5, 0.75, 0.85, 1.0, 1.25, 1.5] as const;
 
@@ -125,6 +131,20 @@ export function SpeakingPanel({
   const [aiCoachMap, setAiCoachMap] = useState<Record<string, string>>({});
   const [aiCoachLoading, setAiCoachLoading] = useState(false);
   const [aiErrMsg, setAiErrMsg] = useState<string | null>(null);
+  const [vadAutoStop, setVadAutoStop] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem("echoloop.speaking.vad") === "1";
+    } catch {
+      return false;
+    }
+  });
+  const [recHistory, setRecHistory] = useState<RecordingHistoryViewDto[]>([]);
+  const [showRecHistory, setShowRecHistory] = useState(false);
+  const [showRoleplay, setShowRoleplay] = useState(false);
+
+  const vadSpokeRef = useRef(false);
+  const vadSilenceTicksRef = useRef(0);
+  const stopAndScoreRef = useRef<() => void>(() => {});
 
   const userAudioRef = useRef<HTMLAudioElement | null>(null);
 
@@ -170,6 +190,7 @@ export function SpeakingPanel({
     setAbComparePhase("off");
     if (activeSegmentId === null) {
       setWords([]);
+      setRecHistory([]);
       return;
     }
     let cancelled = false;
@@ -180,6 +201,14 @@ export function SpeakingPanel({
       })
       .catch(() => {
         if (!cancelled) setWords([]);
+      });
+    void commands
+      .listSegmentRecordings(activeSegmentId)
+      .then((rows) => {
+        if (!cancelled) setRecHistory(rows);
+      })
+      .catch(() => {
+        if (!cancelled) setRecHistory([]);
       });
     return () => {
       cancelled = true;
@@ -207,8 +236,11 @@ export function SpeakingPanel({
 
   useEffect(() => {
     if (!recording) return;
+    vadSpokeRef.current = false;
+    vadSilenceTicksRef.current = 0;
     let inFlight = false;
     let cancelled = false;
+    let autoStopped = false;
     const targetMs =
       selectedWordStartMs !== null && selectedWordEndMs !== null
         ? selectedWordEndMs - selectedWordStartMs
@@ -248,6 +280,18 @@ export function SpeakingPanel({
             liveCursorLineRef.current.setAttribute("x1", cx.toFixed(1));
             liveCursorLineRef.current.setAttribute("x2", cx.toFixed(1));
           }
+          if (vadAutoStop && !autoStopped) {
+            if (amp > 0.032) {
+              vadSpokeRef.current = true;
+              vadSilenceTicksRef.current = 0;
+            } else if (vadSpokeRef.current) {
+              vadSilenceTicksRef.current += 1;
+              if (vadSilenceTicksRef.current >= 23) {
+                autoStopped = true;
+                stopAndScoreRef.current();
+              }
+            }
+          }
         })
         .finally(() => {
           inFlight = false;
@@ -259,6 +303,7 @@ export function SpeakingPanel({
     };
   }, [
     recording,
+    vadAutoStop,
     waveOverlay,
     activeSegmentStartMs,
     activeSegmentEndMs,
@@ -452,7 +497,13 @@ export function SpeakingPanel({
         selectedWord?.startMs ?? null,
         selectedWord?.endMs ?? null,
       )
-      .then(setScore)
+      .then((res) => {
+        setScore(res);
+        void commands
+          .listSegmentRecordings(activeSegment.id)
+          .then(setRecHistory)
+          .catch(() => {});
+      })
       .catch((err: unknown) => {
         setErrMsg(err instanceof Error ? err.message : String(err));
       })
@@ -460,6 +511,7 @@ export function SpeakingPanel({
         setScoring(false);
       });
   };
+  stopAndScoreRef.current = handleStopAndScore;
 
   const handleCancelRecording = (): void => {
     setRecording(false);
@@ -524,6 +576,45 @@ export function SpeakingPanel({
               );
             })}
           </div>
+          <button
+            type="button"
+            onClick={() => {
+              setVadAutoStop((v) => {
+                const next = !v;
+                try {
+                  window.localStorage.setItem("echoloop.speaking.vad", next ? "1" : "0");
+                } catch {
+                  // ignore
+                }
+                return next;
+              });
+            }}
+            title="检测到说话后停顿约 1.4 秒自动停止并评分"
+            className={`el-btn ${vadAutoStop ? "el-btn-primary" : ""}`}
+          >
+            <Activity className="h-3.5 w-3.5" strokeWidth={1.85} />
+            {vadAutoStop ? "VAD 自动停录：开" : "VAD 自动停录"}
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setShowRecHistory((v) => !v);
+            }}
+            className={`el-btn ${showRecHistory ? "el-btn-primary" : ""}`}
+          >
+            <History className="h-3.5 w-3.5" strokeWidth={1.85} />
+            录音历史 ({recHistory.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setShowRoleplay((v) => !v);
+            }}
+            className={`el-btn ${showRoleplay ? "el-btn-primary" : "el-btn-accent-soft"}`}
+          >
+            <MessageSquare className="h-3.5 w-3.5" strokeWidth={1.85} />
+            AI 情景对话
+          </button>
           <button
             type="button"
             onClick={() => {
@@ -616,6 +707,78 @@ export function SpeakingPanel({
           )}
         </div>
       </div>
+
+      {showRoleplay && <AiRoleplayDrawer contextSentence={activeSegment.text} />}
+
+      {showRecHistory && (
+        <div className="flex flex-col gap-2 rounded-md border border-zinc-800 bg-zinc-950/75 p-3 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="font-semibold text-zinc-200">
+              本句录音历史与进步对比（共 {recHistory.length} 次）
+            </span>
+            {recHistory.length >= 2 && (() => {
+              const latest = Math.round(recHistory[0]?.overall ?? 0);
+              const first = Math.round(recHistory[recHistory.length - 1]?.overall ?? 0);
+              const delta = latest - first;
+              return (
+                <span className={delta >= 0 ? "text-emerald-400" : "text-amber-300"}>
+                  首次 {first} 分 → 最新 {latest} 分（{delta >= 0 ? `+${String(delta)}` : String(delta)}）
+                </span>
+              );
+            })()}
+          </div>
+          {recHistory.length === 0 ? (
+            <p className="text-zinc-500">本句暂无历史录音，完成一次跟读评分后自动记录。</p>
+          ) : (
+            <div className="flex max-h-52 flex-col gap-1.5 overflow-y-auto">
+              {recHistory.map((item, idx) => (
+                <div
+                  key={item.recordingId}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded border border-zinc-800/80 bg-zinc-900/60 px-2.5 py-1.5"
+                >
+                  <div className="flex items-center gap-2">
+                    <span className="rounded bg-zinc-800 px-1.5 py-0.5 font-mono text-[11px] text-zinc-300">
+                      #{recHistory.length - idx}
+                    </span>
+                    <span className="font-semibold text-emerald-400">
+                      {Math.round(item.overall ?? 0)} 分
+                    </span>
+                    <span className="text-zinc-500">
+                      {new Date((item.createdAt ?? 0) * 1000).toLocaleString("zh-CN", {
+                        month: "2-digit",
+                        day: "2-digit",
+                        hour: "2-digit",
+                        minute: "2-digit",
+                      })}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <audio
+                      controls
+                      src={recordingAudioUrl(item.recordingId)}
+                      className="h-7 w-48"
+                    />
+                    <button
+                      type="button"
+                      title="删除这条录音"
+                      onClick={() => {
+                        void commands.deleteRecording(item.recordingId).then(() => {
+                          setRecHistory((prev) =>
+                            prev.filter((r) => r.recordingId !== item.recordingId),
+                          );
+                        });
+                      }}
+                      className="rounded p-1 text-zinc-500 hover:bg-zinc-800 hover:text-rose-400"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
 
       <div className="flex flex-col gap-2 rounded bg-zinc-950/70 px-3 py-2">
         <div className="flex flex-wrap items-center justify-between gap-2">

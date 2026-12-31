@@ -404,6 +404,24 @@ pub struct WordScoreViewDto {
     pub phonemes: Vec<PhonemeScoreViewDto>,
 }
 
+/// Historical speaking recording item DTO.
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct RecordingHistoryViewDto {
+    /// Recording ULID.
+    pub recording_id: String,
+    /// Duration in ms.
+    pub duration_ms: f64,
+    /// Creation epoch seconds.
+    pub created_at: f64,
+    /// Overall score (`0..=100`).
+    pub overall: f32,
+    /// Intonation score.
+    pub intonation: f32,
+    /// Fluency score.
+    pub fluency: f32,
+}
+
 /// Speaking prosody score DTO (`T-602`, `T-603`, `T-605`).
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -1434,6 +1452,37 @@ fn stop_recording_and_score(
 }
 
 #[tauri::command]
+#[allow(clippy::cast_precision_loss)]
+fn list_segment_recordings(
+    state: State<'_, ManagedApp>,
+    segment_id: String,
+) -> Result<Vec<RecordingHistoryViewDto>, AppError> {
+    let svc = lock_app(&state)?;
+    let Some(ws_id) = svc.active_workspace_id() else {
+        return Ok(Vec::new());
+    };
+    let rows = el_app::speaking::list_segment_recordings(svc.storage(), ws_id, &segment_id)?;
+    Ok(rows
+        .into_iter()
+        .map(|r| RecordingHistoryViewDto {
+            recording_id: r.recording_id,
+            duration_ms: r.duration_ms as f64,
+            created_at: r.created_at as f64,
+            overall: r.overall,
+            intonation: r.intonation,
+            fluency: r.fluency,
+        })
+        .collect())
+}
+
+#[tauri::command]
+fn delete_recording(state: State<'_, ManagedApp>, recording_id: String) -> Result<(), AppError> {
+    let svc = lock_app(&state)?;
+    el_app::speaking::delete_recording_entry(svc.storage(), &recording_id)?;
+    Ok(())
+}
+
+#[tauri::command]
 fn lookup_word(query: String, mode: String) -> Result<Vec<DictEntryDto>, AppError> {
     let trimmed = query.trim();
     if trimmed.is_empty() {
@@ -2111,6 +2160,8 @@ fn build_specta() -> Builder<tauri::Wry> {
         cancel_recording,
         poll_recording_level,
         stop_recording_and_score,
+        list_segment_recordings,
+        delete_recording,
         transcribe_media,
         align_transcript,
         lookup_word,

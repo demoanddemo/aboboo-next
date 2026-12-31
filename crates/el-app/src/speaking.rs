@@ -512,6 +512,94 @@ pub fn save_and_score_recording(
     })
 }
 
+/// Historical recording + score row for one segment.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecordingHistoryEntry {
+    /// Recording ULID.
+    pub recording_id: String,
+    /// Duration in ms.
+    pub duration_ms: i64,
+    /// Epoch creation timestamp (seconds).
+    pub created_at: i64,
+    /// Overall score (`0..=100`).
+    pub overall: f32,
+    /// Intonation score.
+    pub intonation: f32,
+    /// Fluency score.
+    pub fluency: f32,
+}
+
+/// Lists historical speaking recordings and scores for `(workspace_id, segment_id)`.
+///
+/// # Errors
+///
+/// Returns [`AppServiceError`] if SQLite query fails.
+pub fn list_segment_recordings(
+    storage: &Storage,
+    workspace_id: &str,
+    segment_id: &str,
+) -> Result<Vec<RecordingHistoryEntry>, AppServiceError> {
+    let mut stmt = storage.conn().prepare(
+        "SELECT r.id, r.duration_ms, r.created_at,
+                COALESCE(s.overall, 0), COALESCE(s.intonation, 0), COALESCE(s.fluency, 0)
+         FROM recording r
+         LEFT JOIN speaking_score s ON s.recording_id = r.id
+         WHERE r.workspace_id = ?1 AND r.segment_id = ?2
+         ORDER BY r.created_at DESC
+         LIMIT 20",
+    )?;
+    let rows = stmt.query_map(params![workspace_id, segment_id], |r| {
+        let overall: f64 = r.get(3)?;
+        let intonation: f64 = r.get(4)?;
+        let fluency: f64 = r.get(5)?;
+        #[allow(clippy::cast_possible_truncation)]
+        Ok(RecordingHistoryEntry {
+            recording_id: r.get(0)?,
+            duration_ms: r.get(1)?,
+            created_at: r.get(2)?,
+            overall: overall as f32,
+            intonation: intonation as f32,
+            fluency: fluency as f32,
+        })
+    })?;
+    let mut out = Vec::new();
+    for row in rows {
+        out.push(row?);
+    }
+    Ok(out)
+}
+
+/// Deletes a speaking recording from `user.db` and removes its WAV file if present.
+///
+/// # Errors
+///
+/// Returns [`AppServiceError`] if SQLite delete fails.
+pub fn delete_recording_entry(
+    storage: &Storage,
+    recording_id: &str,
+) -> Result<(), AppServiceError> {
+    let path_opt: Option<String> = storage
+        .conn()
+        .query_row(
+            "SELECT path FROM recording WHERE id = ?1",
+            [recording_id],
+            |r| r.get(0),
+        )
+        .ok();
+    storage.conn().execute(
+        "DELETE FROM speaking_score WHERE recording_id = ?1",
+        [recording_id],
+    )?;
+    storage
+        .conn()
+        .execute("DELETE FROM recording WHERE id = ?1", [recording_id])?;
+    if let Some(p) = path_opt {
+        let _ = fs::remove_file(p);
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

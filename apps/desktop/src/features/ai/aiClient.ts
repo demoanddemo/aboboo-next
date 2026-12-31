@@ -149,3 +149,36 @@ export async function askAiSpeakingCoach(
     `原句：${sentence}\n综合得分：${String(Math.round(overall))}（语调 ${String(Math.round(intonation))}，流利度 ${String(Math.round(fluency))}）\n低分词与音素：${weakList || "暂无逐词明细"}`,
   );
 }
+
+export interface RoleplayReply {
+  replyEn: string;
+  coachZh: string;
+}
+
+export async function askAiRoleplayTurn(
+  contextSentence: string,
+  history: { role: "ai" | "user"; text: string }[],
+  userUtterance: string,
+): Promise<RoleplayReply> {
+  const cfg = loadAiConfig();
+  const transcript = history
+    .slice(-6)
+    .map((m) => `${m.role === "ai" ? "Tutor" : "Learner"}: ${m.text}`)
+    .join("\n");
+  const raw = await commands.aiChatCompletion(
+    cfg.baseUrl,
+    cfg.apiKey,
+    cfg.model,
+    `你是友好地道的英语口语陪练老师。请围绕学习者刚精听的句子展开自然简短的英文情景对话。
+严格按以下两段格式回复（不要输出多余前缀）：
+REPLY: <1-2句自然地道的英文回复并顺势提出一个轻松追问>
+COACH: <用1-2句简洁中文点评学习者刚才那句英文，若有语法/用词问题给出更地道的母语替代表达；若这是开场则给出一句简短中文引导>`,
+    `精听素材句子：${contextSentence}\n历史对话：\n${transcript || "（刚刚开始）"}\n学习者刚才说：${userUtterance}`,
+  );
+  const replyMatch = /REPLY:\s*([\s\S]*?)(?:\nCOACH:|$)/i.exec(raw);
+  const coachMatch = /COACH:\s*([\s\S]*)$/i.exec(raw);
+  return {
+    replyEn: (replyMatch?.[1] ?? raw).trim(),
+    coachZh: (coachMatch?.[1] ?? "").trim(),
+  };
+}
