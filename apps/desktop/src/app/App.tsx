@@ -55,6 +55,7 @@ import {
   type WorkspaceViewDto,
 } from "../bindings.js";
 import { DictationPanel } from "../features/dictation/DictationPanel.js";
+import { MonkeyTypePanel } from "../features/typing/MonkeyTypePanel.js";
 import { WordLookupDrawer } from "../features/dict/WordLookupDrawer.js";
 import { SettingsPanel } from "../features/settings/SettingsPanel.js";
 import { SpeakingPanel } from "../features/speaking/SpeakingPanel.js";
@@ -64,7 +65,7 @@ const LibraryPanel = lazy(async () => ({
   default: (await import("../features/library/LibraryPanel.js")).LibraryPanel,
 }));
 
-type ActiveTab = "home" | "listen" | "dictation" | "speaking" | "tools" | "library" | "settings";
+type ActiveTab = "home" | "listen" | "dictation" | "typing" | "speaking" | "tools" | "library" | "settings";
 
 function formatIpcError(err: unknown): string {
   if (err instanceof Error) return err.message;
@@ -687,6 +688,7 @@ export function App() {
               ["home", House],
               ["listen", Headphones],
               ["dictation", PenLine],
+              ["typing", Keyboard],
               ["speaking", Mic],
               ["tools", Wrench],
               ["library", BookMarked],
@@ -890,6 +892,10 @@ export function App() {
           }}
           onQueryChange={setLookupQuery}
         />
+      )}
+
+      {activeTab === "typing" && (
+        <MonkeyTypePanel segments={workspace?.segments ?? []} />
       )}
 
       {activeTab === "dictation" && (
