@@ -19,6 +19,7 @@ import {
   type SegmentViewDto,
   type WordTimingViewDto,
 } from "../../bindings.js";
+import { EarthwormPanel } from "./EarthwormPanel.js";
 
 interface DictationPanelProps {
   retrySegment?: string | null;
@@ -32,7 +33,7 @@ interface DictationPanelProps {
   onReplaySlow?: () => void;
 }
 
-type DictationMode = "word" | "sentence" | "free";
+type DictationMode = "julebu" | "word" | "sentence" | "free";
 type ClozeDifficulty = "all" | "content" | "long";
 
 interface ClozeSlot {
@@ -471,6 +472,20 @@ export function DictationPanel({
             <button
               type="button"
               onClick={() => {
+                if (mode !== "julebu") setSessionId(null);
+                setMode("julebu");
+              }}
+              className={`rounded px-2.5 py-1 ${
+                mode === "julebu"
+                  ? "bg-fuchsia-600 text-white"
+                  : "text-zinc-400 hover:text-zinc-200"
+              }`}
+            >
+              句乐部打字
+            </button>
+            <button
+              type="button"
+              onClick={() => {
                 if (mode !== "word") setSessionId(null);
                 setMode("word");
               }}
@@ -608,6 +623,17 @@ export function DictationPanel({
             </div>
           )}
         </div>
+      )}
+
+      {mode === "julebu" && (
+        <EarthwormPanel
+          activeSegment={activeSegment}
+          onReplay={onReplay}
+          onNextSegment={onNextSegment}
+          onSentencePassed={(typed) => {
+            void ensureSessionAndSave(activeSegment.id, typed, 1);
+          }}
+        />
       )}
 
       {mode === "word" && (
@@ -844,7 +870,7 @@ export function DictationPanel({
         </div>
       )}
 
-      {mode !== "word" && (
+      {mode !== "word" && mode !== "julebu" && (
         <>
           {retry && mode === "sentence" && <p className="text-xs text-sky-300">{t("focus.retry")}</p>}
           <textarea

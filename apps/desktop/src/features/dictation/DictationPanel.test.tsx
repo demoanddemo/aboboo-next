@@ -4,6 +4,7 @@ import type { PlaybackViewDto, SegmentViewDto } from "../../bindings.js";
 import "../../i18n/index.js";
 import { isVideoMedia, VideoStage } from "../player/VideoStage.js";
 import { DictationPanel } from "./DictationPanel.js";
+import { EarthwormPanel } from "./EarthwormPanel.js";
 
 const SEG: SegmentViewDto = {
   id: "seg-1",
@@ -45,6 +46,7 @@ describe("DictationPanel & VideoStage", () => {
         onContinuousMode={() => undefined}
       />,
     );
+    expect(html).toContain("句乐部打字");
     expect(html).toContain("抠词听写");
     expect(html).toContain("保存成绩单");
     expect(html).toContain("历史 (0)");
@@ -92,5 +94,21 @@ describe("DictationPanel & VideoStage", () => {
       />,
     );
     expect(hiddenHtml).not.toContain("来自 EchoLoop 的问候。");
+  });
+
+  it("renders Earthworm / Julebu typing slots with zh2en prompt and controls", () => {
+    const html = renderToStaticMarkup(
+      <EarthwormPanel
+        activeSegment={SEG}
+        onReplay={() => undefined}
+        onNextSegment={() => undefined}
+      />,
+    );
+    expect(html).toContain("句乐部极速打字");
+    expect(html).toContain("汉译英输出");
+    expect(html).toContain("盲听打字");
+    expect(html).toContain("来自 EchoLoop 的问候。");
+    expect(html).toContain("词宽提示");
+    expect(html).toContain("答对自动下一句");
   });
 });

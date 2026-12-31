@@ -60,6 +60,25 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 
+@keyframes el-shake {
+  0%,
+  100% {
+    transform: translateX(0);
+  }
+  20%,
+  60% {
+    transform: translateX(-5px);
+  }
+  40%,
+  80% {
+    transform: translateX(5px);
+  }
+}
+
+.el-shake {
+  animation: el-shake 0.32s ease-in-out;
+}
+
 /* Studio-grade Button System */
 .el-btn {
   display: inline-flex;

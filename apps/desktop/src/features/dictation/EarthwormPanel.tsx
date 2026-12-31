@@ -1,0 +1,745 @@
+import {
+  ArrowRight,
+  Eye,
+  EyeOff,
+  Flame,
+  Keyboard,
+  RotateCcw,
+  Star,
+  Volume2,
+  VolumeX,
+} from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { commands, type SegmentViewDto } from "../../bindings.js";
+
+interface EarthwormPanelProps {
+  activeSegment: SegmentViewDto;
+  onReplay: () => void;
+  onNextSegment: () => void;
+  onSentencePassed?: (typedText: string) => void;
+}
+
+type JulebuSubMode = "zh2en" | "blind";
+type InputPhase = "input" | "fix" | "fix-input" | "answer";
+
+interface TokenSlot {
+  id: number;
+  raw: string;
+  isWord: boolean;
+  /** Cleaned expected word (punctuation stripped). */
+  expected: string;
+  /** Trailing punctuation preserved visually after the word slot. */
+  trailingPunct: string;
+  /** Leading punctuation preserved visually before the word slot. */
+  leadingPunct: string;
+}
+
+const LETTER_WIDTHS: Record<string, number> = {
+  w: 1.45,
+  m: 1.45,
+  i: 0.55,
+  l: 0.55,
+  j: 0.65,
+  f: 0.72,
+  t: 0.72,
+  r: 0.75,
+  s: 0.85,
+  "'": 0.5,
+};
+
+function calcWordWidthCh(word: string, showWidthHint: boolean): number {
+  if (!showWidthHint) return 4.5;
+  let w = 0;
+  for (const ch of word.toLowerCase()) {
+    w += LETTER_WIDTHS[ch] ?? 1.0;
+  }
+  return Math.max(2.5, Math.round((w + 1.1) * 10) / 10);
+}
+
+function normalizeAnswerWord(raw: string): string {
+  return raw
+    .trim()
+    .toLowerCase()
+    .replace(/[‘’“”]/g, "'")
+    .replace(/^[^a-z0-9']+|[^a-z0-9']+$/g, "");
+}
+
+function tokenizeSentence(text: string): TokenSlot[] {
+  const parts = text
+    .trim()
+    .split(/\s+/)
+    .filter((p) => p.length > 0);
+  return parts.map((raw, id) => {
+    const match = /^([^a-zA-Z0-9']*)([a-zA-Z0-9']+(?:[-'][a-zA-Z0-9']+)*)([^a-zA-Z0-9']*)$/.exec(raw);
+    if (match === null) {
+      return {
+        id,
+        raw,
+        isWord: false,
+        expected: "",
+        leadingPunct: "",
+        trailingPunct: "",
+      };
+    }
+    return {
+      id,
+      raw,
+      isWord: true,
+      leadingPunct: match[1] ?? "",
+      expected: match[2] ?? raw,
+      trailingPunct: match[3] ?? "",
+    };
+  });
+}
+
+let sharedAudioCtx: AudioContext | null = null;
+function getAudioCtx(): AudioContext | null {
+  if (typeof window === "undefined") return null;
+  if (sharedAudioCtx === null) {
+    const Ctor = window.AudioContext;
+    if (typeof Ctor === "function") {
+      sharedAudioCtx = new Ctor();
+    }
+  }
+  if (sharedAudioCtx !== null && sharedAudioCtx.state === "suspended") {
+    void sharedAudioCtx.resume().catch(() => {});
+  }
+  return sharedAudioCtx;
+}
+
+function playSynthSound(kind: "type" | "right" | "error"): void {
+  const ctx = getAudioCtx();
+  if (ctx === null) return;
+  const now = ctx.currentTime;
+
+  if (kind === "type") {
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = "triangle";
+    osc.frequency.setValueAtTime(520 + Math.random() * 80, now);
+    osc.frequency.exponentialRampToValueAtTime(180, now + 0.032);
+    gain.gain.setValueAtTime(0.06, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.035);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.038);
+    return;
+  }
+
+  if (kind === "error") {
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = "sawtooth";
+    osc.frequency.setValueAtTime(190, now);
+    osc.frequency.exponentialRampToValueAtTime(135, now + 0.14);
+    gain.gain.setValueAtTime(0.075, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.15);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.16);
+    return;
+  }
+
+  // Cheerful two-note chime on sentence pass
+  [523.25, 659.25, 783.99].forEach((freq, i) => {
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = "sine";
+    const t0 = now + i * 0.055;
+    osc.frequency.setValueAtTime(freq, t0);
+    gain.gain.setValueAtTime(0.07, t0);
+    gain.gain.exponentialRampToValueAtTime(0.001, t0 + 0.18);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(t0);
+    osc.stop(t0 + 0.2);
+  });
+}
+
+function speakSingleWord(word: string): void {
+  if (typeof window === "undefined" || !("speechSynthesis" in window)) return;
+  window.speechSynthesis.cancel();
+  const utt = new SpeechSynthesisUtterance(word);
+  utt.lang = "en-US";
+  utt.rate = 0.92;
+  window.speechSynthesis.speak(utt);
+}
+
+export function EarthwormPanel({
+  activeSegment,
+  onReplay,
+  onNextSegment,
+  onSentencePassed,
+}: EarthwormPanelProps) {
+  const [subMode, setSubMode] = useState<JulebuSubMode>(() =>
+    activeSegment.translation.trim().length > 0 ? "zh2en" : "blind",
+  );
+  const [soundOn, setSoundOn] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem("echoloop.julebu.sound") !== "0";
+    } catch {
+      return true;
+    }
+  });
+  const [showWidthHint, setShowWidthHint] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem("echoloop.julebu.width") !== "0";
+    } catch {
+      return true;
+    }
+  });
+  const [autoNext, setAutoNext] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem("echoloop.julebu.autoNext") === "1";
+    } catch {
+      return false;
+    }
+  });
+
+  const tokens = useMemo(() => tokenizeSentence(activeSegment.text), [activeSegment.text]);
+  const wordSlots = useMemo(() => tokens.filter((t) => t.isWord), [tokens]);
+
+  const [inputs, setInputs] = useState<string[]>([]);
+  const [activeIdx, setActiveIdx] = useState<number>(0);
+  const [wrongFlags, setWrongFlags] = useState<boolean[]>([]);
+  const [phase, setPhase] = useState<InputPhase>("input");
+  const [wrongAttempts, setWrongAttempts] = useState(0);
+  const [showAnswerTip, setShowAnswerTip] = useState(false);
+  const [shakeTick, setShakeTick] = useState(0);
+  const [combo, setCombo] = useState(0);
+  const [starred, setStarred] = useState(false);
+  const [elapsedSec, setElapsedSec] = useState(0);
+
+  const startAtRef = useRef<number>(Date.now());
+  const isComposingRef = useRef(false);
+  const hiddenInputRef = useRef<HTMLInputElement | null>(null);
+
+  const resetForSegment = useCallback(() => {
+    const count = wordSlots.length;
+    setInputs(Array.from({ length: count }, () => ""));
+    setWrongFlags(Array.from({ length: count }, () => false));
+    setActiveIdx(0);
+    setPhase("input");
+    setWrongAttempts(0);
+    setShowAnswerTip(false);
+    setStarred(false);
+    startAtRef.current = Date.now();
+    window.setTimeout(() => {
+      hiddenInputRef.current?.focus();
+    }, 30);
+  }, [wordSlots.length]);
+
+  useEffect(() => {
+    resetForSegment();
+  }, [activeSegment.id, resetForSegment]);
+
+  // In Answer celebration screen, Enter / Space advances to next sentence
+  useEffect(() => {
+    if (phase !== "answer") return;
+    const onGlobalKey = (e: KeyboardEvent): void => {
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        onNextSegment();
+      }
+    };
+    window.addEventListener("keydown", onGlobalKey);
+    return () => {
+      window.removeEventListener("keydown", onGlobalKey);
+    };
+  }, [phase, onNextSegment]);
+
+  const submitAll = useCallback(
+    (currentInputs: string[]) => {
+      if (wordSlots.length === 0) return;
+      const nextWrong = wordSlots.map((slot, i) => {
+        const typed = normalizeAnswerWord(currentInputs[i] ?? "");
+        const expected = normalizeAnswerWord(slot.expected);
+        return typed !== expected;
+      });
+      const allRight = nextWrong.every((w) => !w);
+      setWrongFlags(nextWrong);
+
+      if (allRight) {
+        if (soundOn) playSynthSound("right");
+        setCombo((c) => c + 1);
+        setElapsedSec(Math.max(0.1, Math.round((Date.now() - startAtRef.current) / 100) / 10));
+        onSentencePassed?.(currentInputs.join(" "));
+        if (autoNext) {
+          onNextSegment();
+        } else {
+          setPhase("answer");
+        }
+        return;
+      }
+
+      if (soundOn) playSynthSound("error");
+      setCombo(0);
+      setPhase("fix");
+      setShakeTick((k) => k + 1);
+      setWrongAttempts((n) => {
+        const next = n + 1;
+        if (next >= 3) setShowAnswerTip(true);
+        return next;
+      });
+    },
+    [wordSlots, soundOn, autoNext, onNextSegment, onSentencePassed],
+  );
+
+  const jumpToNextWrongWord = useCallback(
+    (afterIdx: number, currentFlags: boolean[], currentInputs: string[]) => {
+      const nextWrongIdx = currentFlags.findIndex((isErr, i) => i > afterIdx && isErr);
+      if (nextWrongIdx >= 0) {
+        const cleared = [...currentInputs];
+        cleared[nextWrongIdx] = "";
+        setInputs(cleared);
+        setActiveIdx(nextWrongIdx);
+        setPhase("fix-input");
+        return true;
+      }
+      return false;
+    },
+    [],
+  );
+
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>): void => {
+    if (isComposingRef.current) return;
+
+    if ((e.ctrlKey && e.key.toLowerCase() === "p") || (e.altKey && e.key.toLowerCase() === "r")) {
+      e.preventDefault();
+      onReplay();
+      return;
+    }
+    if (e.altKey && e.key.toLowerCase() === "h") {
+      e.preventDefault();
+      setShowAnswerTip((v) => !v);
+      return;
+    }
+
+    if (phase === "fix") {
+      if (e.key === " " || e.key === "Backspace" || e.key === "Enter") {
+        e.preventDefault();
+        const firstWrong = wrongFlags.findIndex(Boolean);
+        if (firstWrong >= 0) {
+          const cleared = [...inputs];
+          cleared[firstWrong] = "";
+          setInputs(cleared);
+          setActiveIdx(firstWrong);
+          setPhase("fix-input");
+        }
+      }
+      return;
+    }
+
+    if (e.key === "Enter") {
+      e.preventDefault();
+      submitAll(inputs);
+      return;
+    }
+
+    if (e.key === " ") {
+      e.preventDefault();
+      if (soundOn) playSynthSound("type");
+      if (phase === "fix-input") {
+        const moved = jumpToNextWrongWord(activeIdx, wrongFlags, inputs);
+        if (!moved) {
+          submitAll(inputs);
+        }
+        return;
+      }
+      if (activeIdx < wordSlots.length - 1) {
+        setActiveIdx(activeIdx + 1);
+      } else {
+        submitAll(inputs);
+      }
+      return;
+    }
+
+    if (e.key === "Backspace") {
+      const cur = inputs[activeIdx] ?? "";
+      if (cur.length === 0 && activeIdx > 0 && phase === "input") {
+        e.preventDefault();
+        setActiveIdx(activeIdx - 1);
+        return;
+      }
+      if (e.ctrlKey) {
+        e.preventDefault();
+        const next = [...inputs];
+        next[activeIdx] = "";
+        setInputs(next);
+        return;
+      }
+    }
+
+    if (e.key === "ArrowLeft" && activeIdx > 0 && phase === "input") {
+      e.preventDefault();
+      setActiveIdx(activeIdx - 1);
+      return;
+    }
+    if (e.key === "ArrowRight" && activeIdx < wordSlots.length - 1 && phase === "input") {
+      e.preventDefault();
+      setActiveIdx(activeIdx + 1);
+      return;
+    }
+
+    if (e.key.length === 1 && !e.ctrlKey && !e.altKey && !e.metaKey && soundOn) {
+      playSynthSound("type");
+    }
+  };
+
+  const handleCurrentWordChange = (val: string): void => {
+    const cleaned = val.replace(/\s+/g, "");
+    setInputs((prev) => {
+      const next = [...prev];
+      next[activeIdx] = cleaned;
+      return next;
+    });
+  };
+
+  if (wordSlots.length === 0) {
+    return (
+      <div className="rounded-lg border border-dashed border-zinc-800 bg-zinc-950/60 p-8 text-center text-xs text-zinc-400">
+        当前句段暂无英文文本，请先加载字幕或通过 AI 识别生成文本后开启句乐部极速打字。
+      </div>
+    );
+  }
+
+  let wordCursor = -1;
+
+  return (
+    <div className="flex flex-col gap-4 rounded-xl border border-fuchsia-900/40 bg-zinc-950/80 p-5">
+      {/* Top Bar: sub-mode + toggles + combo */}
+      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="inline-flex items-center gap-1 font-semibold text-fuchsia-300">
+            <Keyboard className="h-3.5 w-3.5" />
+            句乐部极速打字
+          </span>
+          <div className="flex items-center gap-1 rounded border border-zinc-800 bg-zinc-900 p-0.5">
+            <button
+              type="button"
+              onClick={() => {
+                setSubMode("zh2en");
+                hiddenInputRef.current?.focus();
+              }}
+              className={`rounded px-2 py-0.5 ${
+                subMode === "zh2en"
+                  ? "bg-fuchsia-600 text-white"
+                  : "text-zinc-400 hover:text-zinc-200"
+              }`}
+            >
+              汉译英输出
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setSubMode("blind");
+                hiddenInputRef.current?.focus();
+              }}
+              className={`rounded px-2 py-0.5 ${
+                subMode === "blind"
+                  ? "bg-fuchsia-600 text-white"
+                  : "text-zinc-400 hover:text-zinc-200"
+              }`}
+            >
+              盲听打字
+            </button>
+          </div>
+          {combo > 0 && (
+            <span className="inline-flex items-center gap-1 rounded-full bg-amber-950/60 px-2 py-0.5 font-semibold text-amber-300">
+              <Flame className="h-3 w-3" />
+              {combo} 连击
+            </span>
+          )}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 text-zinc-400">
+          <label className="flex cursor-pointer items-center gap-1">
+            <input
+              type="checkbox"
+              checked={showWidthHint}
+              onChange={(e) => {
+                const v = e.target.checked;
+                setShowWidthHint(v);
+                try {
+                  window.localStorage.setItem("echoloop.julebu.width", v ? "1" : "0");
+                } catch {
+                  // ignore
+                }
+              }}
+            />
+            词宽提示
+          </label>
+          <label className="flex cursor-pointer items-center gap-1">
+            <input
+              type="checkbox"
+              checked={autoNext}
+              onChange={(e) => {
+                const v = e.target.checked;
+                setAutoNext(v);
+                try {
+                  window.localStorage.setItem("echoloop.julebu.autoNext", v ? "1" : "0");
+                } catch {
+                  // ignore
+                }
+              }}
+            />
+            答对自动下一句
+          </label>
+          <button
+            type="button"
+            onClick={() => {
+              setSoundOn((v) => {
+                const next = !v;
+                try {
+                  window.localStorage.setItem("echoloop.julebu.sound", next ? "1" : "0");
+                } catch {
+                  // ignore
+                }
+                return next;
+              });
+            }}
+            className="el-btn el-btn-sm"
+            title="开关打字音效"
+          >
+            {soundOn ? <Volume2 className="h-3.5 w-3.5" /> : <VolumeX className="h-3.5 w-3.5" />}
+            音效
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setShowAnswerTip((v) => !v);
+              hiddenInputRef.current?.focus();
+            }}
+            className={`el-btn el-btn-sm ${showAnswerTip ? "el-btn-amber" : ""}`}
+            title="显隐答案提示 (Alt+H)"
+          >
+            {showAnswerTip ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+            {showAnswerTip ? "隐藏答案" : "答案提示 (Alt+H)"}
+          </button>
+        </div>
+      </div>
+
+      {phase === "answer" ? (
+        /* Earthworm Answer Celebration View */
+        <div className="flex flex-col items-center gap-4 py-6 text-center">
+          <div className="flex flex-wrap items-center justify-center gap-2 text-2xl font-semibold tracking-tight text-emerald-300 sm:text-3xl">
+            {wordSlots.map((slot, idx) => (
+              <button
+                key={`${slot.expected}-${String(idx)}`}
+                type="button"
+                onClick={() => {
+                  speakSingleWord(slot.expected);
+                }}
+                title="点击单词发音"
+                className="rounded px-1.5 py-0.5 transition hover:bg-fuchsia-950/60 hover:text-fuchsia-300"
+              >
+                {slot.raw}
+              </button>
+            ))}
+          </div>
+          {activeSegment.translation.trim().length > 0 && (
+            <p className="text-base text-zinc-300">{activeSegment.translation}</p>
+          )}
+          <p className="text-xs text-zinc-400">
+            ✓ 本句通关 · 用时 {elapsedSec}s{combo > 1 ? ` · 🔥 ${String(combo)} 连击` : ""} · 按{" "}
+            <kbd className="rounded border border-zinc-700 bg-zinc-900 px-1.5 py-0.5 font-mono">
+              Enter
+            </kbd>{" "}
+            或{" "}
+            <kbd className="rounded border border-zinc-700 bg-zinc-900 px-1.5 py-0.5 font-mono">
+              Space
+            </kbd>{" "}
+            进入下一句
+          </p>
+          <div className="flex flex-wrap items-center justify-center gap-2">
+            <button type="button" onClick={resetForSegment} className="el-btn el-btn-sm">
+              <RotateCcw className="h-3.5 w-3.5" />
+              再来一遍
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                void commands.starHardSentence(activeSegment.id, activeSegment.text, "dictation").then(() => {
+                  setStarred(true);
+                });
+              }}
+              className="el-btn el-btn-sm el-btn-amber"
+            >
+              <Star className="h-3.5 w-3.5" />
+              {starred ? "已收藏 ✓" : "收藏难句"}
+            </button>
+            <button
+              type="button"
+              onClick={onNextSegment}
+              className="el-btn el-btn-primary h-8 px-4 text-xs"
+            >
+              下一句
+              <ArrowRight className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
+      ) : (
+        /* Earthworm Question Underline Word Slots */
+        <div
+          className="flex flex-col items-center gap-5 py-4"
+          onClick={() => {
+            hiddenInputRef.current?.focus();
+          }}
+        >
+          {/* Prompt Header: Chinese translation or Blind listening prompt */}
+          <div className="text-center">
+            {subMode === "zh2en" ? (
+              activeSegment.translation.trim().length > 0 ? (
+                <p className="text-lg font-medium text-zinc-100">{activeSegment.translation}</p>
+              ) : (
+                <p className="text-sm text-amber-300/90">
+                  当前句无中文译文，已自动按盲听练习（按 Ctrl+P 重听原音）
+                </p>
+              )
+            ) : (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onReplay();
+                  hiddenInputRef.current?.focus();
+                }}
+                className="inline-flex items-center gap-2 rounded-full border border-fuchsia-700/60 bg-fuchsia-950/30 px-4 py-1.5 text-xs text-fuchsia-200 hover:bg-fuchsia-900/40"
+              >
+                <Volume2 className="h-4 w-4" />
+                盲听模式 · 点击或按 Ctrl+P 重听当前句
+              </button>
+            )}
+          </div>
+
+          {showAnswerTip && (
+            <div className="rounded-md border border-amber-700/60 bg-amber-950/30 px-3.5 py-1.5 font-mono text-sm text-amber-200">
+              {activeSegment.text}
+            </div>
+          )}
+
+          {/* Underline Word Slots */}
+          <div className="relative flex flex-wrap items-end justify-center gap-x-3 gap-y-4 px-2">
+            {tokens.map((tok) => {
+              if (!tok.isWord) {
+                return (
+                  <span
+                    key={tok.id}
+                    className="pb-1 text-2xl font-medium text-zinc-400 select-none sm:text-3xl"
+                  >
+                    {tok.raw}
+                  </span>
+                );
+              }
+              wordCursor += 1;
+              const wIdx = wordCursor;
+              const typed = inputs[wIdx] ?? "";
+              const isActive = wIdx === activeIdx && phase !== "fix";
+              const isWrong = wrongFlags[wIdx] === true;
+              const widthCh = calcWordWidthCh(tok.expected, showWidthHint);
+
+              const slotCls = isWrong
+                ? "border-b-rose-500 text-rose-400 el-shake"
+                : isActive
+                  ? "border-b-fuchsia-500 text-fuchsia-300"
+                  : typed.length > 0
+                    ? "border-b-sky-500/70 text-zinc-100"
+                    : "border-b-zinc-600 text-zinc-300";
+
+              return (
+                <span key={`${String(tok.id)}-${String(isWrong ? shakeTick : 0)}`} className="inline-flex items-end">
+                  {tok.leadingPunct.length > 0 && (
+                    <span className="pb-1 text-2xl text-zinc-400 sm:text-3xl">
+                      {tok.leadingPunct}
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setActiveIdx(wIdx);
+                      if (phase === "fix") setPhase("fix-input");
+                      hiddenInputRef.current?.focus();
+                    }}
+                    style={{ minWidth: `${String(widthCh)}ch` }}
+                    className={`min-h-[2.8rem] border-b-2 px-1 pb-1 text-center font-mono text-2xl leading-none transition-colors sm:text-3xl ${slotCls}`}
+                  >
+                    {typed}
+                  </button>
+                  {tok.trailingPunct.length > 0 && (
+                    <span className="pb-1 text-2xl text-zinc-400 sm:text-3xl">
+                      {tok.trailingPunct}
+                    </span>
+                  )}
+                </span>
+              );
+            })}
+
+            <input
+              ref={hiddenInputRef}
+              type="text"
+              lang="en"
+              autoComplete="off"
+              autoCapitalize="off"
+              autoCorrect="off"
+              spellCheck={false}
+              aria-label="句乐部极速打字输入框"
+              value={inputs[activeIdx] ?? ""}
+              onChange={(e) => {
+                handleCurrentWordChange(e.target.value);
+              }}
+              onKeyDown={handleKeyDown}
+              onCompositionStart={() => {
+                isComposingRef.current = true;
+              }}
+              onCompositionEnd={() => {
+                isComposingRef.current = false;
+              }}
+              className="pointer-events-none absolute h-0 w-0 opacity-0"
+            />
+          </div>
+
+          {/* Live status / keyboard shortcut hint */}
+          <div className="flex flex-wrap items-center justify-center gap-3 text-xs text-zinc-400">
+            {phase === "fix" ? (
+              <span className="font-medium text-rose-400">
+                有拼写错误（已错 {wrongAttempts} 次）：按 Space 或 Backspace 立即清空并修正第一个错词
+              </span>
+            ) : phase === "fix-input" ? (
+              <span className="text-amber-300">
+                纠错模式：改完当前词按 Space 跳下一个错词，按 Enter 重新提交
+              </span>
+            ) : (
+              <span>
+                直接敲键盘输入 · Space 切词 · Enter 提交判题 · Ctrl+P 重听 · Alt+H 答案提示
+              </span>
+            )}
+          </div>
+
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                submitAll(inputs);
+                hiddenInputRef.current?.focus();
+              }}
+              className="el-btn el-btn-primary h-8 px-4 text-xs"
+            >
+              提交检查 (Enter)
+            </button>
+            <button
+              type="button"
+              onClick={resetForSegment}
+              className="el-btn el-btn-sm"
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+              清空重打
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
