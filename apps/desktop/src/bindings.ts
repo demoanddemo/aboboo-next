@@ -62,6 +62,9 @@ export const commands = {
 	stopRecordingAndScore: (segmentId: string, startMs: number | null, endMs: number | null, options?: InvokeOptions) => __TAURI_INVOKE<SpeakingScoreViewDto>("stop_recording_and_score", { segmentId, startMs, endMs }, options),
 	listSegmentRecordings: (segmentId: string, options?: InvokeOptions) => __TAURI_INVOKE<RecordingHistoryViewDto[]>("list_segment_recordings", { segmentId }, options),
 	deleteRecording: (recordingId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_recording", { recordingId }, options),
+	scoreRecordingCtcGop: (recordingId: string, referenceText: string, options?: InvokeOptions) => __TAURI_INVOKE<CtcGopScoreDto>("score_recording_ctc_gop", { recordingId, referenceText }, options),
+	azurePronunciationAssess: (recordingId: string, referenceText: string, speechKey: string, region: string, options?: InvokeOptions) => __TAURI_INVOKE<AzurePronunciationDto>("azure_pronunciation_assess", { recordingId, referenceText, speechKey, region }, options),
+	exportWorkspaceDubbing: (outWav: string, gapMs: number, options?: InvokeOptions) => __TAURI_INVOKE<number>("export_workspace_dubbing", { outWav, gapMs }, options),
 	transcribeMedia: (lang: string | null, options?: InvokeOptions) => __TAURI_INVOKE<SegmentViewDto[]>("transcribe_media", { lang }, options),
 	alignTranscript: (transcript: string, options?: InvokeOptions) => __TAURI_INVOKE<SegmentViewDto[]>("align_transcript", { transcript }, options),
 	lookupWord: (query: string, mode: string, options?: InvokeOptions) => __TAURI_INVOKE<DictEntryDto_Serialize[]>("lookup_word", { query, mode }, options),
@@ -143,6 +146,22 @@ export type AppError_Serialize = {
 	detail: string | null,
 };
 
+/**  Azure Cloud Pronunciation Assessment result (`T-903`, Tier C). */
+export type AzurePronunciationDto = {
+	/**  Overall pronunciation score (`0..=100`). */
+	pronScore: number | null,
+	/**  Accuracy score (`0..=100`). */
+	accuracyScore: number | null,
+	/**  Fluency score (`0..=100`). */
+	fluencyScore: number | null,
+	/**  Completeness score (`0..=100`). */
+	completenessScore: number | null,
+	/**  Prosody score (`0..=100`). */
+	prosodyScore: number | null,
+	/**  Recognized text from Azure STT. */
+	recognizedText: string,
+};
+
 /**  Bookmark DTO (`0..=9`). */
 export type BookmarkViewDto = BookmarkViewDto_Serialize | BookmarkViewDto_Deserialize;
 
@@ -164,6 +183,36 @@ export type BookmarkViewDto_Serialize = {
 	fromMs: number | null,
 	/**  Optional end timestamp in milliseconds. */
 	toMs: number | null,
+};
+
+/**  Local Wav2Vec2 CTC-GOP phoneme score item (`T-604`). */
+export type CtcGopPhoneDto = {
+	/**  Character / phoneme label. */
+	label: string,
+	/**  GOP confidence score (`0..=100`). */
+	score: number | null,
+};
+
+/**  Local Wav2Vec2 CTC-GOP + ASR transcript result (`T-604`). */
+export type CtcGopScoreDto = {
+	/**  Overall GOP score (`0..=100`). */
+	overall: number | null,
+	/**  Actual CTC-decoded transcript of what user spoke. */
+	recognizedText: string,
+	/**  Execution device (`cuda` or `cpu`). */
+	device: string,
+	/**  Per-word breakdown. */
+	words: CtcGopWordDto[],
+};
+
+/**  Local Wav2Vec2 CTC-GOP word score item (`T-604`). */
+export type CtcGopWordDto = {
+	/**  Reference word. */
+	word: string,
+	/**  Word GOP score (`0..=100`). */
+	score: number | null,
+	/**  Per-character/phoneme breakdown. */
+	phones: CtcGopPhoneDto[],
 };
 
 /**  Diagnosed dictation error item (`DIAG-001`, `DIAG-003`). */

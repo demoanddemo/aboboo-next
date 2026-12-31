@@ -51,6 +51,21 @@ export function SettingsPanel({ bindings, onChangeBindings }: SettingsPanelProps
   const [showApiKey, setShowApiKey] = useState(false);
   const [aiStatus, setAiStatus] = useState<string | null>(null);
   const [aiTesting, setAiTesting] = useState(false);
+  const [azureKey, setAzureKey] = useState<string>(() => {
+    try {
+      return window.localStorage.getItem("echoloop.azure.key") ?? "";
+    } catch {
+      return "";
+    }
+  });
+  const [azureRegion, setAzureRegion] = useState<string>(() => {
+    try {
+      return window.localStorage.getItem("echoloop.azure.region") ?? "eastus";
+    } catch {
+      return "eastus";
+    }
+  });
+  const [azureStatus, setAzureStatus] = useState<string | null>(null);
 
   const isMac =
     typeof navigator !== "undefined" && /Mac|iPhone|iPad/i.test(navigator.userAgent);
@@ -243,6 +258,56 @@ export function SettingsPanel({ bindings, onChangeBindings }: SettingsPanelProps
             {aiTesting ? "测试中..." : "测试连接"}
           </button>
           {aiStatus !== null && <span className="text-zinc-300">{aiStatus}</span>}
+        </div>
+
+        <div className="mt-2 border-t border-zinc-800 pt-3">
+          <div className="mb-2 text-xs font-semibold text-zinc-200">
+            Azure 口语云评测配置（可选档 C · Pronunciation Assessment）
+          </div>
+          <div className="grid gap-2 text-xs sm:grid-cols-3">
+            <label className="flex flex-col gap-1 text-zinc-400">
+              <span>Azure Speech Key</span>
+              <input
+                type={showApiKey ? "text" : "password"}
+                value={azureKey}
+                onChange={(e) => {
+                  setAzureKey(e.target.value);
+                }}
+                placeholder="可选：填入 Azure 语音密钥"
+                className="rounded border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 text-zinc-100"
+              />
+            </label>
+            <label className="flex flex-col gap-1 text-zinc-400">
+              <span>Region（区域）</span>
+              <input
+                type="text"
+                value={azureRegion}
+                onChange={(e) => {
+                  setAzureRegion(e.target.value);
+                }}
+                placeholder="eastus / eastasia"
+                className="rounded border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 text-zinc-100"
+              />
+            </label>
+            <div className="flex items-end gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  try {
+                    window.localStorage.setItem("echoloop.azure.key", azureKey.trim());
+                    window.localStorage.setItem("echoloop.azure.region", azureRegion.trim());
+                  } catch {
+                    // ignore
+                  }
+                  setAzureStatus("Azure 语音配置已保存。");
+                }}
+                className="rounded bg-emerald-600 px-3 py-1.5 font-medium text-white hover:bg-emerald-500"
+              >
+                保存 Azure 配置
+              </button>
+              {azureStatus !== null && <span className="text-emerald-400">{azureStatus}</span>}
+            </div>
+          </div>
         </div>
       </section>
 

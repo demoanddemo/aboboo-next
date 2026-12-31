@@ -1,5 +1,8 @@
 import {
   Activity,
+  Cloud,
+  Cpu,
+  Download,
   History,
   MessageSquare,
   Mic,
@@ -19,6 +22,9 @@ import { type RefObject, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   commands,
+  type AzurePronunciationDto,
+  type CtcGopScoreDto,
+  type DictationCheckDto,
   type RecordingHistoryViewDto,
   type SegmentViewDto,
   type SpeakingScoreViewDto,
@@ -151,6 +157,12 @@ export function SpeakingPanel({
     }
   });
   const [selectedPhoneme, setSelectedPhoneme] = useState<string | null>(null);
+  const [gopResult, setGopResult] = useState<CtcGopScoreDto | null>(null);
+  const [gopDiff, setGopDiff] = useState<DictationCheckDto | null>(null);
+  const [gopLoading, setGopLoading] = useState(false);
+  const [azureResult, setAzureResult] = useState<AzurePronunciationDto | null>(null);
+  const [azureLoading, setAzureLoading] = useState(false);
+  const [dubNotice, setDubNotice] = useState<string | null>(null);
 
   const vadSpokeRef = useRef(false);
   const vadSilenceTicksRef = useRef(0);
@@ -204,6 +216,9 @@ export function SpeakingPanel({
     setInspectedWordIdx(null);
     setSelectedPhoneme(null);
     setScore(null);
+    setGopResult(null);
+    setGopDiff(null);
+    setAzureResult(null);
     setAiErrMsg(null);
     setAbComparePhase("off");
     if (activeSegmentId === null) {
@@ -659,6 +674,28 @@ export function SpeakingPanel({
           </button>
           <button
             type="button"
+            title="将当前素材已录制的全部句段拼接导出为一个完整 WAV 配音文件"
+            onClick={() => {
+              setDubNotice(null);
+              void commands.pickSaveWav().then((outPath) => {
+                if (outPath === null) return;
+                void commands
+                  .exportWorkspaceDubbing(outPath, 400)
+                  .then((count) => {
+                    setDubNotice(`✓ 已拼接导出 ${String(count)} 句个人配音至 ${outPath}`);
+                  })
+                  .catch((err: unknown) => {
+                    setDubNotice(`× 导出配音失败：${formatAiError(err)}`);
+                  });
+              });
+            }}
+            className="el-btn"
+          >
+            <Download className="h-3.5 w-3.5" strokeWidth={1.85} />
+            导出全文配音
+          </button>
+          <button
+            type="button"
             onClick={() => {
               setKidMode((v) => {
                 const next = !v;
@@ -749,6 +786,21 @@ export function SpeakingPanel({
           )}
         </div>
       </div>
+
+      {dubNotice !== null && (
+        <div className="flex items-center justify-between rounded border border-emerald-800/60 bg-emerald-950/30 px-3 py-1.5 text-xs text-emerald-200">
+          <span>{dubNotice}</span>
+          <button
+            type="button"
+            onClick={() => {
+              setDubNotice(null);
+            }}
+            className="text-emerald-400 hover:underline"
+          >
+            关闭
+          </button>
+        </div>
+      )}
 
       {showRoleplay && <AiRoleplayDrawer contextSentence={activeSegment.text} />}
 
@@ -1243,37 +1295,166 @@ export function SpeakingPanel({
 
           <div className="flex flex-wrap items-center justify-between gap-2 border-t border-zinc-800/80 pt-2 text-xs">
             <span className="text-zinc-400">
-              AI 发音私教（结合逐词/音素得分生成纠音指导）
+              高精度核对与 AI 私教（本地 Wav2Vec2 音素 + 文字核对 / Azure 云评测 / AI 纠音）
             </span>
-            <button
-              type="button"
-              disabled={aiCoachLoading}
-              onClick={() => {
-                setAiErrMsg(null);
-                setAiCoachLoading(true);
-                void askAiSpeakingCoach(
-                  activeSegment.text,
-                  score.overall ?? 0,
-                  score.intonation ?? 0,
-                  score.fluency ?? 0,
-                  score.wordScores,
-                )
-                  .then((txt) => {
-                    setAiCoachMap((prev) => ({ ...prev, [score.recordingId]: txt }));
-                  })
-                  .catch((err: unknown) => {
-                    setAiErrMsg(formatAiError(err));
-                  })
-                  .finally(() => {
-                    setAiCoachLoading(false);
-                  });
-              }}
-              className="el-btn el-btn-sm el-btn-primary disabled:opacity-40"
-            >
-              <Sparkles className="h-3.5 w-3.5" strokeWidth={1.85} />
-              {aiCoachLoading ? "AI 点评中..." : "AI 发音私教点评"}
-            </button>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                disabled={gopLoading}
+                onClick={() => {
+                  setAiErrMsg(null);
+                  setGopLoading(true);
+                  void commands
+                    .scoreRecordingCtcGop(score.recordingId, activeSegment.text)
+                    .then((res) => {
+                      setGopResult(res);
+                      if (res.recognizedText.trim().length > 0) {
+                        void commands
+                          .checkDictationSentence(activeSegment.text, res.recognizedText, "en", null)
+                          .then(setGopDiff);
+                      }
+                    })
+                    .catch((err: unknown) => {
+                      setAiErrMsg(formatAiError(err));
+                    })
+                    .finally(() => {
+                      setGopLoading(false);
+                    });
+                }}
+                className="el-btn el-btn-sm el-btn-accent-soft disabled:opacity-40"
+              >
+                <Cpu className="h-3.5 w-3.5" strokeWidth={1.85} />
+                {gopLoading ? "Wav2Vec2 推理中..." : "本地 Wav2Vec2 音素+文字核对"}
+              </button>
+              <button
+                type="button"
+                disabled={azureLoading}
+                onClick={() => {
+                  setAiErrMsg(null);
+                  let key = "";
+                  let reg = "eastus";
+                  try {
+                    key = window.localStorage.getItem("echoloop.azure.key") ?? "";
+                    reg = window.localStorage.getItem("echoloop.azure.region") ?? "eastus";
+                  } catch {
+                    // ignore
+                  }
+                  setAzureLoading(true);
+                  void commands
+                    .azurePronunciationAssess(score.recordingId, activeSegment.text, key, reg)
+                    .then(setAzureResult)
+                    .catch((err: unknown) => {
+                      setAiErrMsg(formatAiError(err));
+                    })
+                    .finally(() => {
+                      setAzureLoading(false);
+                    });
+                }}
+                className="el-btn el-btn-sm disabled:opacity-40"
+              >
+                <Cloud className="h-3.5 w-3.5" strokeWidth={1.85} />
+                {azureLoading ? "Azure 评测中..." : "Azure 云评测"}
+              </button>
+              <button
+                type="button"
+                disabled={aiCoachLoading}
+                onClick={() => {
+                  setAiErrMsg(null);
+                  setAiCoachLoading(true);
+                  void askAiSpeakingCoach(
+                    activeSegment.text,
+                    score.overall ?? 0,
+                    score.intonation ?? 0,
+                    score.fluency ?? 0,
+                    score.wordScores,
+                  )
+                    .then((txt) => {
+                      setAiCoachMap((prev) => ({ ...prev, [score.recordingId]: txt }));
+                    })
+                    .catch((err: unknown) => {
+                      setAiErrMsg(formatAiError(err));
+                    })
+                    .finally(() => {
+                      setAiCoachLoading(false);
+                    });
+                }}
+                className="el-btn el-btn-sm el-btn-primary disabled:opacity-40"
+              >
+                <Sparkles className="h-3.5 w-3.5" strokeWidth={1.85} />
+                {aiCoachLoading ? "AI 点评中..." : "AI 发音私教点评"}
+              </button>
+            </div>
           </div>
+          {gopResult !== null && (
+            <div className="flex flex-col gap-2 rounded-lg border border-sky-800/60 bg-sky-950/25 p-3 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-semibold text-sky-300">
+                  🧠 本地 Wav2Vec2 CTC-GOP 深度核对（设备：{gopResult.device.toUpperCase()}）
+                </span>
+                <span className="font-semibold text-emerald-400">
+                  GOP 综合：{Math.round(gopResult.overall ?? 0)} 分
+                </span>
+              </div>
+              <div className="text-zinc-300">
+                <span className="text-zinc-400">实际识别出你读的内容：</span>
+                <span className="font-mono text-sky-200">
+                  {gopResult.recognizedText || "（未识别到清晰语音）"}
+                </span>
+              </div>
+              {gopDiff !== null && (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-zinc-400">漏读/错读比对（内容准确度 {gopDiff.score}%）：</span>
+                  {gopDiff.items.map((it, i) => (
+                    <span
+                      key={`${it.reference}-${String(i)}`}
+                      className={
+                        it.status === "correct"
+                          ? "text-emerald-300"
+                          : it.status === "missing"
+                            ? "rounded bg-rose-950/60 px-1 text-rose-300 line-through"
+                            : "rounded bg-amber-950/60 px-1 text-amber-300"
+                      }
+                    >
+                      {it.status === "missing" ? `[漏:${it.reference}]` : it.reference}
+                    </span>
+                  ))}
+                </div>
+              )}
+              {gopResult.words.length > 0 && (
+                <div className="flex flex-wrap gap-1.5">
+                  {gopResult.words.map((w, idx) => (
+                    <span
+                      key={`${w.word}-${String(idx)}`}
+                      className={`rounded border px-1.5 py-0.5 font-mono text-[11px] ${
+                        (w.score ?? 0) >= 80
+                          ? "border-emerald-700/60 text-emerald-300"
+                          : (w.score ?? 0) >= 60
+                            ? "border-amber-700/60 text-amber-300"
+                            : "border-rose-700/60 text-rose-300"
+                      }`}
+                    >
+                      {w.word} {Math.round(w.score ?? 0)}
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+          {azureResult !== null && (
+            <div className="flex flex-col gap-1.5 rounded-lg border border-indigo-800/60 bg-indigo-950/25 p-3 text-xs">
+              <div className="font-semibold text-indigo-300">☁️ Azure 音素级云评测结果</div>
+              <div className="flex flex-wrap gap-3 text-zinc-200">
+                <span>综合 {Math.round(azureResult.pronScore ?? 0)}</span>
+                <span>准确度 {Math.round(azureResult.accuracyScore ?? 0)}</span>
+                <span>流利度 {Math.round(azureResult.fluencyScore ?? 0)}</span>
+                <span>完整度 {Math.round(azureResult.completenessScore ?? 0)}</span>
+                <span>韵律 {Math.round(azureResult.prosodyScore ?? 0)}</span>
+              </div>
+              {azureResult.recognizedText.length > 0 && (
+                <p className="text-zinc-400">识别文本：{azureResult.recognizedText}</p>
+              )}
+            </div>
+          )}
           {aiCoachMap[score.recordingId] !== undefined && (
             <div className="rounded-lg border border-emerald-800/60 bg-emerald-950/25 px-3 py-2 text-xs leading-relaxed whitespace-pre-wrap text-emerald-100">
               <div className="mb-1 font-semibold text-emerald-300">🎙️ AI 发音私教点评</div>

@@ -600,6 +600,98 @@ pub fn delete_recording_entry(
     Ok(())
 }
 
+/// Stitches the latest recording of each recorded segment in `segment_ids` into a single 16 kHz mono WAV.
+///
+/// # Errors
+///
+/// Returns [`AppServiceError`] if database querying, WAV reading, or output writing fails.
+pub fn export_workspace_dubbing(
+    storage: &Storage,
+    workspace_id: &str,
+    segment_ids: &[String],
+    out_wav: &Path,
+    gap_ms: u32,
+) -> Result<usize, AppServiceError> {
+    let mut combined: Vec<f32> = Vec::new();
+    let gap_samples = ((u64::from(gap_ms) * u64::from(ANALYSIS_SAMPLE_RATE_HZ)) / 1000) as usize;
+    let mut exported_count = 0_usize;
+
+    for seg_id in segment_ids {
+        let path_opt: Option<String> = storage
+            .conn()
+            .query_row(
+                "SELECT path FROM recording
+                 WHERE workspace_id = ?1 AND segment_id = ?2
+                 ORDER BY created_at DESC LIMIT 1",
+                params![workspace_id, seg_id],
+                |r| r.get(0),
+            )
+            .ok();
+        let Some(rec_path) = path_opt else {
+            continue;
+        };
+        let Ok(mut reader) = hound::WavReader::open(&rec_path) else {
+            continue;
+        };
+        let spec = reader.spec();
+        let ch = usize::from(spec.channels.max(1));
+        let mut mono = Vec::new();
+        match spec.sample_format {
+            SampleFormat::Int => {
+                let raw: Vec<i16> = reader.samples::<i16>().filter_map(Result::ok).collect();
+                for frame in raw.chunks_exact(ch) {
+                    let sum: f32 = frame.iter().map(|&s| f32::from(s) / f32::from(i16::MAX)).sum();
+                    #[allow(clippy::cast_precision_loss)]
+                    mono.push(sum / (ch as f32));
+                }
+            }
+            SampleFormat::Float => {
+                let raw: Vec<f32> = reader.samples::<f32>().filter_map(Result::ok).collect();
+                for frame in raw.chunks_exact(ch) {
+                    let sum: f32 = frame.iter().sum();
+                    #[allow(clippy::cast_precision_loss)]
+                    mono.push(sum / (ch as f32));
+                }
+            }
+        }
+        if mono.is_empty() {
+            continue;
+        }
+        let resampled = resample_f32_to_16khz(&mono, spec.sample_rate);
+        if exported_count > 0 && gap_samples > 0 {
+            combined.resize(combined.len() + gap_samples, 0.0_f32);
+        }
+        combined.extend_from_slice(&resampled);
+        exported_count += 1;
+    }
+
+    if exported_count == 0 {
+        return Err(AppServiceError::Io(std::io::Error::other(
+            "当前素材还没有任何已保存的跟读录音",
+        )));
+    }
+
+    let out_spec = WavSpec {
+        channels: 1,
+        sample_rate: ANALYSIS_SAMPLE_RATE_HZ,
+        bits_per_sample: 16,
+        sample_format: SampleFormat::Int,
+    };
+    let mut writer = WavWriter::create(out_wav, out_spec)
+        .map_err(|e| AppServiceError::Io(std::io::Error::other(e)))?;
+    for &s in &combined {
+        #[allow(clippy::cast_possible_truncation)]
+        let q = (s.clamp(-1.0, 1.0) * f32::from(i16::MAX)).round() as i16;
+        writer
+            .write_sample(q)
+            .map_err(|e| AppServiceError::Io(std::io::Error::other(e)))?;
+    }
+    writer
+        .finalize()
+        .map_err(|e| AppServiceError::Io(std::io::Error::other(e)))?;
+    Ok(exported_count)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

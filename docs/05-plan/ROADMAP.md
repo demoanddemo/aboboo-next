@@ -137,7 +137,7 @@
 |---|---|---|---|
 | T-901 | whisper 转写生成字幕 + 词级时间 | SEG-040 | done |
 | T-902 | 文本强制对齐 | SEG-041–042 | done |
-| T-903 | 云评分适配器 | ORL §4.1 档 C | todo |
+| T-903 | 云评分适配器 | ORL §4.1 档 C | done |
 | T-904 | MDict 导入、FSRS 复习、Anki 导出 | DIC-004, 053, 054 | todo |
 | T-905 | 移动端（Tauri mobile）可行性 ADR 与原型 | PRD §4 | todo |
 | T-906 | 社区与云同步 ADR 与原型 | COM | todo |

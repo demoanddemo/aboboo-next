@@ -404,6 +404,60 @@ pub struct WordScoreViewDto {
     pub phonemes: Vec<PhonemeScoreViewDto>,
 }
 
+/// Local Wav2Vec2 CTC-GOP phoneme score item (`T-604`).
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct CtcGopPhoneDto {
+    /// Character / phoneme label.
+    pub label: String,
+    /// GOP confidence score (`0..=100`).
+    pub score: f32,
+}
+
+/// Local Wav2Vec2 CTC-GOP word score item (`T-604`).
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct CtcGopWordDto {
+    /// Reference word.
+    pub word: String,
+    /// Word GOP score (`0..=100`).
+    pub score: f32,
+    /// Per-character/phoneme breakdown.
+    pub phones: Vec<CtcGopPhoneDto>,
+}
+
+/// Local Wav2Vec2 CTC-GOP + ASR transcript result (`T-604`).
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct CtcGopScoreDto {
+    /// Overall GOP score (`0..=100`).
+    pub overall: f32,
+    /// Actual CTC-decoded transcript of what user spoke.
+    pub recognized_text: String,
+    /// Execution device (`cuda` or `cpu`).
+    pub device: String,
+    /// Per-word breakdown.
+    pub words: Vec<CtcGopWordDto>,
+}
+
+/// Azure Cloud Pronunciation Assessment result (`T-903`, Tier C).
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AzurePronunciationDto {
+    /// Overall pronunciation score (`0..=100`).
+    pub pron_score: f32,
+    /// Accuracy score (`0..=100`).
+    pub accuracy_score: f32,
+    /// Fluency score (`0..=100`).
+    pub fluency_score: f32,
+    /// Completeness score (`0..=100`).
+    pub completeness_score: f32,
+    /// Prosody score (`0..=100`).
+    pub prosody_score: f32,
+    /// Recognized text from Azure STT.
+    pub recognized_text: String,
+}
+
 /// Historical speaking recording item DTO.
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -1490,6 +1544,256 @@ fn delete_recording(state: State<'_, ManagedApp>, recording_id: String) -> Resul
     Ok(())
 }
 
+fn base64_encode(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = u32::from(chunk[0]);
+        let b1 = if chunk.len() > 1 { u32::from(chunk[1]) } else { 0 };
+        let b2 = if chunk.len() > 2 { u32::from(chunk[2]) } else { 0 };
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((n >> 18) & 63) as usize] as char);
+        out.push(TABLE[((n >> 12) & 63) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(TABLE[((n >> 6) & 63) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(TABLE[(n & 63) as usize] as char);
+        } else {
+            out.push('=');
+        }
+    }
+    out
+}
+
+fn find_ctc_gop_script() -> Option<std::path::PathBuf> {
+    if let Ok(cwd) = std::env::current_dir() {
+        for base in [
+            cwd.clone(),
+            cwd.parent().map(Path::to_path_buf).unwrap_or_default(),
+            cwd.parent()
+                .and_then(Path::parent)
+                .map(Path::to_path_buf)
+                .unwrap_or_default(),
+        ] {
+            let cand = base.join("tools").join("ctc_gop_score.py");
+            if cand.exists() {
+                return Some(cand);
+            }
+        }
+    }
+    let fallback = std::path::PathBuf::from(r"P:\aboboo-next\tools\ctc_gop_score.py");
+    fallback.exists().then_some(fallback)
+}
+
+#[tauri::command]
+async fn score_recording_ctc_gop(
+    recording_id: String,
+    reference_text: String,
+) -> Result<CtcGopScoreDto, AppError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let data_dir = el_storage::default_data_dir().map_err(|e| AppError {
+            code: "DATA_DIR_ERROR".to_string(),
+            message_key: "errors.generic".to_string(),
+            detail: Some(e.to_string()),
+        })?;
+        let wav_path = data_dir
+            .join("recordings")
+            .join(format!("{recording_id}.wav"));
+        if !wav_path.exists() {
+            return Err(AppError {
+                code: "RECORDING_NOT_FOUND".to_string(),
+                message_key: "errors.generic".to_string(),
+                detail: Some("未找到录音 WAV 文件".to_string()),
+            });
+        }
+        let cfg = el_asr::detect_local_asr_config().map_err(|e| AppError {
+            code: "ASR_ENV_MISSING".to_string(),
+            message_key: "errors.generic".to_string(),
+            detail: Some(format!("未检测到本地 Python/Torch 环境: {e}")),
+        })?;
+        let script = find_ctc_gop_script().ok_or_else(|| AppError {
+            code: "SCRIPT_MISSING".to_string(),
+            message_key: "errors.generic".to_string(),
+            detail: Some("未找到 tools/ctc_gop_score.py".to_string()),
+        })?;
+
+        let output = std::process::Command::new(&cfg.python_exe)
+            .arg(&script)
+            .arg("--audio")
+            .arg(&wav_path)
+            .arg("--text")
+            .arg(&reference_text)
+            .output()
+            .map_err(|e| AppError {
+                code: "GOP_EXEC_ERROR".to_string(),
+                message_key: "errors.generic".to_string(),
+                detail: Some(e.to_string()),
+            })?;
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            return Err(AppError {
+                code: "GOP_FAILED".to_string(),
+                message_key: "errors.generic".to_string(),
+                detail: Some(stderr.chars().take(260).collect()),
+            });
+        }
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        serde_json::from_str::<CtcGopScoreDto>(stdout.trim()).map_err(|e| AppError {
+            code: "GOP_PARSE_ERROR".to_string(),
+            message_key: "errors.generic".to_string(),
+            detail: Some(format!("CTC-GOP 输出解析失败: {e}")),
+        })
+    })
+    .await
+    .map_err(|e| AppError {
+        code: "JOIN_ERROR".to_string(),
+        message_key: "errors.generic".to_string(),
+        detail: Some(e.to_string()),
+    })?
+}
+
+#[tauri::command]
+async fn azure_pronunciation_assess(
+    recording_id: String,
+    reference_text: String,
+    speech_key: String,
+    region: String,
+) -> Result<AzurePronunciationDto, AppError> {
+    let key = speech_key.trim();
+    let reg = region.trim();
+    if key.is_empty() || reg.is_empty() {
+        return Err(AppError {
+            code: "AZURE_CONFIG_MISSING".to_string(),
+            message_key: "errors.generic".to_string(),
+            detail: Some("请先在「设置与关于」中配置 Azure Speech Key 与 Region（如 eastus）。".to_string()),
+        });
+    }
+    let data_dir = el_storage::default_data_dir().map_err(|e| AppError {
+        code: "DATA_DIR_ERROR".to_string(),
+        message_key: "errors.generic".to_string(),
+        detail: Some(e.to_string()),
+    })?;
+    let wav_bytes = std::fs::read(
+        data_dir
+            .join("recordings")
+            .join(format!("{recording_id}.wav")),
+    )
+    .map_err(|e| AppError {
+        code: "WAV_READ_ERROR".to_string(),
+        message_key: "errors.generic".to_string(),
+        detail: Some(e.to_string()),
+    })?;
+
+    let pron_cfg = serde_json::json!({
+        "ReferenceText": reference_text,
+        "GradingSystem": "HundredMark",
+        "Granularity": "Phoneme",
+        "Dimension": "Comprehensive",
+        "EnableProsodyAssessment": true
+    });
+    let pron_header = base64_encode(pron_cfg.to_string().as_bytes());
+    let url = format!(
+        "https://{reg}.stt.speech.microsoft.com/speech/recognition/conversation/cognitiveservices/v1?language=en-US&format=detailed"
+    );
+
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(30))
+        .build()
+        .map_err(|e| AppError {
+            code: "AZURE_HTTP_ERROR".to_string(),
+            message_key: "errors.generic".to_string(),
+            detail: Some(e.to_string()),
+        })?;
+
+    let resp = client
+        .post(&url)
+        .header("Ocp-Apim-Subscription-Key", key)
+        .header("Content-Type", "audio/wav; codecs=audio/pcm; samplerate=16000")
+        .header("Accept", "application/json")
+        .header("Pronunciation-Assessment", pron_header)
+        .body(wav_bytes)
+        .send()
+        .await
+        .map_err(|e| AppError {
+            code: "AZURE_NETWORK_ERROR".to_string(),
+            message_key: "errors.generic".to_string(),
+            detail: Some(format!("Azure 请求失败: {e}")),
+        })?;
+
+    let status = resp.status();
+    let body = resp.text().await.map_err(|e| AppError {
+        code: "AZURE_READ_ERROR".to_string(),
+        message_key: "errors.generic".to_string(),
+        detail: Some(e.to_string()),
+    })?;
+    if !status.is_success() {
+        return Err(AppError {
+            code: "AZURE_API_ERROR".to_string(),
+            message_key: "errors.generic".to_string(),
+            detail: Some(format!(
+                "Azure 返回 HTTP {status}: {}",
+                body.chars().take(200).collect::<String>()
+            )),
+        });
+    }
+
+    let json: serde_json::Value = serde_json::from_str(&body).map_err(|e| AppError {
+        code: "AZURE_PARSE_ERROR".to_string(),
+        message_key: "errors.generic".to_string(),
+        detail: Some(e.to_string()),
+    })?;
+    let best = json.pointer("/NBest/0");
+    let pa = best.and_then(|b| b.get("PronunciationAssessment"));
+    #[allow(clippy::cast_possible_truncation)]
+    let get_f32 = |field: &str| -> f32 {
+        pa.and_then(|p| p.get(field))
+            .and_then(serde_json::Value::as_f64)
+            .unwrap_or(0.0) as f32
+    };
+    let recognized_text = best
+        .and_then(|b| b.get("Display"))
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("")
+        .to_string();
+
+    Ok(AzurePronunciationDto {
+        pron_score: get_f32("PronScore"),
+        accuracy_score: get_f32("AccuracyScore"),
+        fluency_score: get_f32("FluencyScore"),
+        completeness_score: get_f32("CompletenessScore"),
+        prosody_score: get_f32("ProsodyScore"),
+        recognized_text,
+    })
+}
+
+#[tauri::command]
+fn export_workspace_dubbing(
+    state: State<'_, ManagedApp>,
+    out_wav: String,
+    gap_ms: u32,
+) -> Result<u32, AppError> {
+    let svc = lock_app(&state)?;
+    let ws_id = svc
+        .active_workspace_id()
+        .ok_or(AppServiceError::NoActiveSession)?;
+    let seg_ids: Vec<String> = svc
+        .active_segment_references()
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect();
+    let count = el_app::speaking::export_workspace_dubbing(
+        svc.storage(),
+        ws_id,
+        &seg_ids,
+        Path::new(&out_wav),
+        gap_ms,
+    )?;
+    Ok(u32::try_from(count).unwrap_or(u32::MAX))
+}
+
 #[tauri::command]
 fn lookup_word(query: String, mode: String) -> Result<Vec<DictEntryDto>, AppError> {
     let trimmed = query.trim();
@@ -2171,6 +2475,9 @@ fn build_specta() -> Builder<tauri::Wry> {
         stop_recording_and_score,
         list_segment_recordings,
         delete_recording,
+        score_recording_ctc_gop,
+        azure_pronunciation_assess,
+        export_workspace_dubbing,
         transcribe_media,
         align_transcript,
         lookup_word,
