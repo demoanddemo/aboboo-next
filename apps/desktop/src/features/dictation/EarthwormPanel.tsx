@@ -22,8 +22,21 @@ interface EarthwormPanelProps {
   onSentencePassed?: (typedText: string) => void;
 }
 
-type JulebuSubMode = "zh2en" | "blind";
+type JulebuSubMode = "zh2en" | "blind" | "follow";
 type InputPhase = "input" | "fix" | "fix-input" | "answer";
+
+export const BUILTIN_JULEBU_SENTENCES: readonly SegmentViewDto[] = [
+  { id: "julebu-1", startMs: 0, endMs: 2500, text: "Nice to meet you.", translation: "很高兴认识你。", selected: true },
+  { id: "julebu-2", startMs: 0, endMs: 3000, text: "Could you say that again?", translation: "你能再说一遍吗？", selected: true },
+  { id: "julebu-3", startMs: 0, endMs: 3200, text: "I have been learning English for two years.", translation: "我学英语已经两年了。", selected: true },
+  { id: "julebu-4", startMs: 0, endMs: 3000, text: "What do you do for a living?", translation: "你是做什么工作的？", selected: true },
+  { id: "julebu-5", startMs: 0, endMs: 2800, text: "It takes time to build a good habit.", translation: "养成一个好习惯需要时间。", selected: true },
+  { id: "julebu-6", startMs: 0, endMs: 3200, text: "Let me know if you need any help.", translation: "如果你需要帮忙，随时告诉我。", selected: true },
+  { id: "julebu-7", startMs: 0, endMs: 3000, text: "I am looking forward to seeing you soon.", translation: "我期待很快见到你。", selected: true },
+  { id: "julebu-8", startMs: 0, endMs: 3200, text: "Practice makes progress every single day.", translation: "每天的练习都会带来进步。", selected: true },
+  { id: "julebu-9", startMs: 0, endMs: 3000, text: "Where can I find the nearest subway station?", translation: "请问最近的地铁站在哪里？", selected: true },
+  { id: "julebu-10", startMs: 0, endMs: 3400, text: "Thank you so much for taking the time to help me.", translation: "非常感谢你抽出时间帮我。", selected: true },
+];
 
 interface TokenSlot {
   id: number;
@@ -233,6 +246,12 @@ export function EarthwormPanel({
   const startAtRef = useRef<number>(Date.now());
   const isComposingRef = useRef(false);
   const hiddenInputRef = useRef<HTMLInputElement | null>(null);
+  const onReplayRef = useRef(onReplay);
+  onReplayRef.current = onReplay;
+  const onNextSegmentRef = useRef(onNextSegment);
+  onNextSegmentRef.current = onNextSegment;
+  const autoPlayRef = useRef(autoPlay);
+  autoPlayRef.current = autoPlay;
 
   const resetForSegment = useCallback(() => {
     const count = wordSlots.length;
@@ -252,10 +271,10 @@ export function EarthwormPanel({
   useEffect(() => {
     resetForSegment();
     setAiExplainErr(null);
-    if (autoPlay) {
-      onReplay();
+    if (autoPlayRef.current) {
+      onReplayRef.current();
     }
-  }, [activeSegment.id, resetForSegment, autoPlay, onReplay]);
+  }, [activeSegment.id, resetForSegment]);
 
   // In Answer celebration screen, Enter / Space advances to next sentence
   useEffect(() => {
@@ -263,14 +282,14 @@ export function EarthwormPanel({
     const onGlobalKey = (e: KeyboardEvent): void => {
       if (e.key === "Enter" || e.key === " ") {
         e.preventDefault();
-        onNextSegment();
+        onNextSegmentRef.current();
       }
     };
     window.addEventListener("keydown", onGlobalKey);
     return () => {
       window.removeEventListener("keydown", onGlobalKey);
     };
-  }, [phase, onNextSegment]);
+  }, [phase]);
 
   const submitAll = useCallback(
     (currentInputs: string[]) => {
@@ -429,8 +448,18 @@ export function EarthwormPanel({
 
   if (wordSlots.length === 0) {
     return (
-      <div className="rounded-lg border border-dashed border-zinc-800 bg-zinc-950/60 p-8 text-center text-xs text-zinc-400">
-        当前句段暂无英文文本，请先加载字幕或通过 AI 识别生成文本后开启句乐部极速打字。
+      <div className="flex flex-col items-center gap-3 rounded-lg border border-dashed border-zinc-800 bg-zinc-950/60 p-8 text-center text-xs text-zinc-400">
+        <p>当前句段暂无英文文本（可能是静音片段或尚未加载字幕 / AI 识别）。</p>
+        <div className="flex flex-wrap items-center justify-center gap-2">
+          <button
+            type="button"
+            onClick={onNextSegment}
+            className="el-btn el-btn-primary h-8 px-3 text-xs"
+          >
+            跳到下一句
+            <ArrowRight className="h-3.5 w-3.5" />
+          </button>
+        </div>
       </div>
     );
   }
@@ -520,6 +549,20 @@ export function EarthwormPanel({
               }`}
             >
               盲听打字
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setSubMode("follow");
+                hiddenInputRef.current?.focus();
+              }}
+              className={`rounded px-2 py-0.5 ${
+                subMode === "follow"
+                  ? "bg-fuchsia-600 text-white"
+                  : "text-zinc-400 hover:text-zinc-200"
+              }`}
+            >
+              看句跟打
             </button>
           </div>
           {combo > 0 && (
@@ -703,15 +746,36 @@ export function EarthwormPanel({
             hiddenInputRef.current?.focus();
           }}
         >
-          {/* Prompt Header: Chinese translation or Blind listening prompt */}
+          {/* Prompt Header: Chinese translation, Follow-along text, or Blind listening prompt */}
           <div className="text-center">
-            {subMode === "zh2en" ? (
+            {subMode === "follow" ? (
+              <div className="flex flex-col gap-1">
+                <p className="font-mono text-base text-sky-200/90">{activeSegment.text}</p>
+                {activeSegment.translation.trim().length > 0 && (
+                  <p className="text-sm text-zinc-400">{activeSegment.translation}</p>
+                )}
+              </div>
+            ) : subMode === "zh2en" ? (
               activeSegment.translation.trim().length > 0 ? (
                 <p className="text-lg font-medium text-zinc-100">{activeSegment.translation}</p>
               ) : (
-                <p className="text-sm text-amber-300/90">
-                  当前句无中文译文，已自动按盲听练习（按 Ctrl+P 重听原音）
-                </p>
+                <div className="flex flex-col items-center gap-1.5">
+                  <p className="text-xs text-amber-300/90">
+                    当前句无中文译文，可按 Ctrl+P 盲听打字，或切换上方「看句跟打」对照原文练习
+                  </p>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onReplay();
+                      hiddenInputRef.current?.focus();
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-full border border-fuchsia-700/60 bg-fuchsia-950/30 px-3.5 py-1 text-xs text-fuchsia-200 hover:bg-fuchsia-900/40"
+                  >
+                    <Volume2 className="h-3.5 w-3.5" />
+                    播放当前句原音 (Ctrl+P)
+                  </button>
+                </div>
               )
             ) : (
               <button

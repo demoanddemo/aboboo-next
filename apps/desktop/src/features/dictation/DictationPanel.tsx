@@ -19,7 +19,7 @@ import {
   type SegmentViewDto,
   type WordTimingViewDto,
 } from "../../bindings.js";
-import { EarthwormPanel } from "./EarthwormPanel.js";
+import { BUILTIN_JULEBU_SENTENCES, EarthwormPanel } from "./EarthwormPanel.js";
 
 interface DictationPanelProps {
   retrySegment?: string | null;
@@ -168,6 +168,8 @@ export function DictationPanel({
 }: DictationPanelProps) {
   const { t } = useTranslation();
   const [mode, setMode] = useState<DictationMode>("sentence");
+  const [builtinIdx, setBuiltinIdx] = useState(0);
+  const [useBuiltinCourse, setUseBuiltinCourse] = useState(false);
   const [clozeDifficulty, setClozeDifficulty] = useState<ClozeDifficulty>("content");
   const [clozeSlots, setClozeSlots] = useState<ClozeSlot[]>([]);
   const [clozeFocus, setClozeFocus] = useState<number | null>(null);
@@ -349,9 +351,51 @@ export function DictationPanel({
   };
 
   if (activeSegment === null) {
+    const demoSeg =
+      BUILTIN_JULEBU_SENTENCES[builtinIdx % BUILTIN_JULEBU_SENTENCES.length] ??
+      BUILTIN_JULEBU_SENTENCES[0];
+    if (demoSeg === undefined) return null;
+    const speakDemo = (): void => {
+      if (typeof window === "undefined" || !("speechSynthesis" in window)) return;
+      window.speechSynthesis.cancel();
+      const utt = new SpeechSynthesisUtterance(demoSeg.text);
+      utt.lang = "en-US";
+      utt.rate = 0.92;
+      window.speechSynthesis.speak(utt);
+    };
     return (
-      <section className="rounded-lg border border-dashed border-zinc-800 bg-zinc-900/40 p-8 text-center text-sm text-zinc-400">
-        {t("dictation.noSegment")}
+      <section className="flex flex-col gap-4 rounded-lg border border-zinc-800 bg-zinc-900/70 p-4">
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-zinc-400">
+          <span>未打开本地媒体文件，已自动加载「句乐部内置示范课程（10 句双语）」可直接练习：</span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setBuiltinIdx((i) => (i - 1 + BUILTIN_JULEBU_SENTENCES.length) % BUILTIN_JULEBU_SENTENCES.length);
+              }}
+              className="el-btn el-btn-sm"
+            >
+              上一句
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setBuiltinIdx((i) => (i + 1) % BUILTIN_JULEBU_SENTENCES.length);
+              }}
+              className="el-btn el-btn-sm"
+            >
+              下一句
+            </button>
+          </div>
+        </div>
+        <EarthwormPanel
+          activeSegment={demoSeg}
+          segments={[...BUILTIN_JULEBU_SENTENCES]}
+          onReplay={speakDemo}
+          onNextSegment={() => {
+            setBuiltinIdx((i) => (i + 1) % BUILTIN_JULEBU_SENTENCES.length);
+          }}
+        />
       </section>
     );
   }
@@ -625,17 +669,64 @@ export function DictationPanel({
         </div>
       )}
 
-      {mode === "julebu" && (
-        <EarthwormPanel
-          activeSegment={activeSegment}
-          segments={segments}
-          onReplay={onReplay}
-          onNextSegment={onNextSegment}
-          onSentencePassed={(typed) => {
-            void ensureSessionAndSave(activeSegment.id, typed, 1);
-          }}
-        />
-      )}
+      {mode === "julebu" && (() => {
+        const hasAudioText = activeSegment.text.trim().length > 0;
+        const fallbackDemo =
+          BUILTIN_JULEBU_SENTENCES[builtinIdx % BUILTIN_JULEBU_SENTENCES.length] ??
+          BUILTIN_JULEBU_SENTENCES[0];
+        const activeJulebuSeg =
+          (useBuiltinCourse || !hasAudioText) && fallbackDemo !== undefined
+            ? fallbackDemo
+            : activeSegment;
+        const isUsingDemo = useBuiltinCourse || !hasAudioText;
+        const speakDemo = (): void => {
+          if (typeof window === "undefined" || !("speechSynthesis" in window)) return;
+          window.speechSynthesis.cancel();
+          const utt = new SpeechSynthesisUtterance(activeJulebuSeg.text);
+          utt.lang = "en-US";
+          utt.rate = 0.92;
+          window.speechSynthesis.speak(utt);
+        };
+        return (
+          <div className="flex flex-col gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-zinc-400">
+              <span>
+                {isUsingDemo
+                  ? !hasAudioText && !useBuiltinCourse
+                    ? "当前音频句段暂无文本，已自动切换「句乐部内置示范句」（也可点击下一句切到有文本句段）"
+                    : "正在练习：句乐部内置示范课程（10 句双语）"
+                  : "正在练习：当前音频/字幕句段"}
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  setUseBuiltinCourse((v) => !v);
+                }}
+                className="rounded border border-zinc-700 px-2.5 py-0.5 text-zinc-300 hover:bg-zinc-800"
+              >
+                {useBuiltinCourse ? "切回当前音频句段" : "切换内置双语示范句"}
+              </button>
+            </div>
+            <EarthwormPanel
+              activeSegment={activeJulebuSeg}
+              segments={isUsingDemo ? [...BUILTIN_JULEBU_SENTENCES] : segments}
+              onReplay={isUsingDemo ? speakDemo : onReplay}
+              onNextSegment={
+                isUsingDemo
+                  ? () => {
+                      setBuiltinIdx((i) => (i + 1) % BUILTIN_JULEBU_SENTENCES.length);
+                    }
+                  : onNextSegment
+              }
+              onSentencePassed={(typed) => {
+                if (!isUsingDemo) {
+                  void ensureSessionAndSave(activeSegment.id, typed, 1);
+                }
+              }}
+            />
+          </div>
+        );
+      })()}
 
       {mode === "word" && (
         <div className="flex flex-col gap-3">
